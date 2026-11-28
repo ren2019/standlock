@@ -967,8 +967,8 @@ struct PomodoroFocusCoverTests {
         defer { coordinator.stop() }
         coordinator.completeActiveBreak()
         coordinator.skipPomodoroPhase()
-        #expect(await waitUntil { locker.showCount == 2 })
-        #expect(log.skipped == 1)
+        #expect(coordinator.currentStatistics.breaksSkipped == 1)
+        #expect(await waitUntil { locker.showCount == 2 && log.skipped == 1 })
         #expect(locker.lastPomodoroChip == PomodoroChip(round: 2, rounds: 2, isLong: false, isFocus: true))
     }
 
