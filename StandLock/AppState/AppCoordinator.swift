@@ -32,6 +32,7 @@ final class AppCoordinator: ObservableObject {
     @Published var deferralReason: DeferralReason?
     @Published private(set) var pausePresentation: PausePresentation?
     @Published private(set) var canStartBreakNow = false
+    @Published private(set) var pendingBreakTarget: UUID?
     @Published private(set) var isWaitingForWork = false
 
     var isPaused: Bool { pausePresentation?.isPaused == true }
@@ -81,6 +82,9 @@ final class AppCoordinator: ObservableObject {
     }()
 
     private var coordinator: BreakCoordinator?
+    private let restInputMonitor = RestInputMonitor()
+    private var systemIsSleeping = false
+    private var screenIsLocked = false
     /// Survives the coordinator-less interval between a teardown and the next build.
     /// Disabling the last schedule leaves no coordinator to capture from, so without
     /// this the counters were lost the moment the enabled set emptied.
@@ -96,6 +100,7 @@ final class AppCoordinator: ObservableObject {
     @Published private(set) var availableCalendars: [CalendarInfo] = []
     private let overlayController: OverlayWindowController
     private var eventListenerTask: Task<Void, Never>?
+    private var breakTrackingSave: Task<Void, Never>?
     private var progressTimer: Task<Void, Never>?
     private var loadedExercises: [Exercise] = []
     private var onboardingWindow: NSWindow?
@@ -113,6 +118,7 @@ final class AppCoordinator: ObservableObject {
     /// When the break now on screen came up. Written synchronously by UserDefaults, so it
     /// survives a crash or `kill -9`; a forced power-off seconds after the write may lose it.
     private static let breakOnScreenKey = "breakOnScreenSince"
+    private static let breakTrackingKey = "breakTrackingSnapshot"
     private static let pauseDeadlineKey = "pauseResumeAt"
     /// When the last launch that found that marker happened. Read by the Troubleshooting page,
     /// which outlives the one alert shown at that launch.
@@ -136,7 +142,7 @@ final class AppCoordinator: ObservableObject {
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.saveEnforcementState()
+                self?.saveBreakTracking()
                 self?.savePomodoroSession()
                 self?.localStatusPublisher.stop()
             }
@@ -229,54 +235,39 @@ final class AppCoordinator: ObservableObject {
             savePreferences()
         }
 
-        if let data = UserDefaults.standard.data(forKey: "enforcementState"),
-           let decoded = try? JSONDecoder().decode(EnforcementState.self, from: data),
-           let day = UserDefaults.standard.object(forKey: "enforcementStateDay") as? Date {
-            carriedEnforcementState = decoded
-            carriedEnforcementDay = day
+        loadBreakTracking()
+    }
+
+    private func loadBreakTracking() {
+        let defaults = UserDefaults.standard
+        let decoder = JSONDecoder()
+        func load<Value: Decodable>(_ key: String, as type: Value.Type) -> Value? {
+            defaults.data(forKey: key).flatMap { try? decoder.decode(type, from: $0) }
         }
 
-        if let data = UserDefaults.standard.data(forKey: "statistics"),
-           let decoded = try? JSONDecoder().decode(BreakStatistics.self, from: data) {
-            todayStats = decoded
-            todayStats.resetWeeklyIfNeeded(currentDate: Date())
-            if todayStats.resetDailyIfNeeded(currentDate: Date()) {
-                saveStatistics()
-            }
-        }
-
-        if let data = UserDefaults.standard.data(forKey: "breakHistory"),
-           let decoded = try? JSONDecoder().decode(BreakHistory.self, from: data) {
-            breakHistory = decoded
-        }
+        let snapshot = load(Self.breakTrackingKey, as: BreakTrackingSnapshot.self)
+        carriedEnforcementState = snapshot?.enforcement ?? load("enforcementState", as: EnforcementState.self)
+            ?? EnforcementState()
+        let now = Date()
+        carriedEnforcementDay = snapshot?.enforcementDay ?? (defaults.object(forKey: "enforcementStateDay") as? Date)
+            ?? now
+        breakHistory = snapshot?.history ?? load("breakHistory", as: BreakHistory.self) ?? BreakHistory()
+        let rawStatistics = snapshot?.statistics ?? load("statistics", as: BreakStatistics.self)
         syncScheduledWeekdays()
-        let cutoff = DailyBreakRecord.dateKey(
-            from: Calendar.current.date(byAdding: .day, value: -400, to: Date())!
-        )
-        if breakHistory.pruneOlderThan(cutoff) {
-            saveHistory()
+
+        let durations = historySchedules.map(\.breakDuration)
+        let average = durations.isEmpty ? 300 : durations.reduce(0, +) / Double(durations.count)
+        breakHistory.enableIntervalTiming(at: now, legacyStatistics: rawStatistics,
+                                          hasActiveSchedule: !durations.isEmpty, averageBreakDuration: average)
+        if let cutoff = Calendar.current.date(byAdding: .day, value: -400, to: now) {
+            breakHistory.pruneOlderThan(DailyBreakRecord.dateKey(from: cutoff))
         }
 
-        // Back-fills today's record for users upgrading from before break history existed. Must
-        // stay below the daily reset above, otherwise stale multi-day totals land on today.
-        if breakHistory.records.isEmpty && todayStats.breaksCompleted > 0 {
-            let key = DailyBreakRecord.dateKey(from: Date())
-            let enabledSchedules = schedules.filter(\.isEnabled)
-            let avgDuration = enabledSchedules.isEmpty
-                ? 300.0
-                : enabledSchedules.map(\.breakDuration).reduce(0, +) / Double(enabledSchedules.count)
-            let totalDuration = Double(todayStats.breaksCompleted) * avgDuration
-            let record = DailyBreakRecord(
-                dateKey: key,
-                breaksCompleted: todayStats.breaksCompleted,
-                breaksSkipped: todayStats.breaksSkipped,
-                breaksEscaped: todayStats.breaksEscaped,
-                totalBreakDuration: totalDuration,
-                hadActiveSchedule: !enabledSchedules.isEmpty
-            )
-            breakHistory.upsert(record)
-            saveHistory()
-        }
+        var stats = rawStatistics ?? BreakStatistics(date: now)
+        stats.resetWeeklyIfNeeded(currentDate: now)
+        stats.resetDailyIfNeeded(currentDate: now)
+        todayStats = breakHistory.restoringLiveCounters(stats)
+        saveBreakTracking()
     }
 
     private func restoreSavedPause() {
@@ -409,28 +400,30 @@ final class AppCoordinator: ObservableObject {
         level == .strict && !permissionChecker.strictModeAvailable ? .firm : level
     }
 
-    func saveStatistics() {
-        guard let data = try? JSONEncoder().encode(todayStats) else { return }
-        UserDefaults.standard.set(data, forKey: "statistics")
-    }
-
-    func saveHistory() {
-        guard let data = try? JSONEncoder().encode(breakHistory) else { return }
-        UserDefaults.standard.set(data, forKey: "breakHistory")
-    }
-
-    private func updateDailyHistory(_ stats: BreakStatistics) {
-        let enabledSchedules = preferences.workScheduleMode == .flexible
+    private var historySchedules: [Schedule] {
+        preferences.workScheduleMode == .flexible
             ? [preferences.flexibleWork.schedule] : schedules.filter(\.isEnabled)
-        let avgDuration = enabledSchedules.isEmpty
-            ? 300.0
-            : enabledSchedules.map(\.breakDuration).reduce(0, +) / Double(enabledSchedules.count)
-        // Zeroed counters write nothing: a stored record with zero completed breaks ends the
-        // streak in BreakHistory.currentStreak while a missing one reads as a day in progress.
-        guard breakHistory.recordDay(stats, on: DailyBreakRecord.dateKey(from: Date()),
-                                     hasActiveSchedule: !enabledSchedules.isEmpty,
-                                     averageBreakDuration: avgDuration) else { return }
-        saveHistory()
+    }
+
+    private func recordStatistics(_ stats: BreakStatistics) {
+        breakHistory.recordDay(stats, hasActiveSchedule: !historySchedules.isEmpty)
+        todayStats = stats
+        queueBreakTrackingSave()
+    }
+
+    private func recordRestInterval(_ interval: RestInterval) {
+        guard breakHistory.recordInterval(interval) else { return }
+        queueBreakTrackingSave()
+    }
+
+    private func recordPriorDayCompletion(roundID: UUID, on date: Date) {
+        guard breakHistory.recordPriorDayCompletion(roundID: roundID, on: date) else { return }
+        queueBreakTrackingSave()
+    }
+
+    func correctRestInterval(id: UUID, with correction: RestInterval.Correction?) {
+        guard breakHistory.correctInterval(id: id, with: correction) else { return }
+        saveBreakTracking()
     }
 
     // MARK: - Coordinator Lifecycle
@@ -447,18 +440,25 @@ final class AppCoordinator: ObservableObject {
         self.coordinator = breakCoordinator
         breakCoordinator.exercises = loadedExercises
 
-        overlayController.onSkip = { [weak breakCoordinator] in
-            breakCoordinator?.skipActiveBreak()
+        overlayController.onSkip = { [weak breakCoordinator] at in
+            breakCoordinator?.skipActiveBreak(now: at)
         }
-        overlayController.onComplete = { [weak breakCoordinator] in
-            breakCoordinator?.completeActiveBreak()
+        overlayController.onComplete = { [weak breakCoordinator] at, automatically in
+            breakCoordinator?.completeActiveBreak(now: at, automatically: automatically)
         }
-        overlayController.onEscape = { [weak breakCoordinator] in
-            breakCoordinator?.escapeActiveBreak()
+        overlayController.onEscape = { [weak breakCoordinator] at in
+            breakCoordinator?.escapeActiveBreak(now: at)
         }
-        overlayController.onPostpone = { [weak breakCoordinator] in
-            breakCoordinator?.postponeActiveBreak()
+        overlayController.onPostpone = { [weak breakCoordinator] at in
+            breakCoordinator?.postponeActiveBreak(now: at)
         }
+        breakCoordinator.onStatisticsUpdated = { [weak self] in self?.recordStatistics($0) }
+        breakCoordinator.onRestInputBoundary = { [weak self] in self?.restInputMonitor.flushBoundary() }
+        breakCoordinator.onRestInterval = { [weak self] in self?.recordRestInterval($0) }
+        breakCoordinator.onPriorDayCompletion = { [weak self] id, date in
+            self?.recordPriorDayCompletion(roundID: id, on: date)
+        }
+        breakCoordinator.onEnforcementStateChanged = { [weak self] in self?.queueBreakTrackingSave() }
 
         breakCoordinator.onBreakOnScreenChanged = { since in
             if let since {
@@ -473,6 +473,9 @@ final class AppCoordinator: ObservableObject {
                                restoring: state,
                                pomodoro: pomodoro,
                                launchGuard: launchGuard)
+        if systemIsSleeping { breakCoordinator.handleSystemSleep() }
+        if screenIsLocked { breakCoordinator.handleScreenLock() }
+        restInputMonitor.start { [weak breakCoordinator] in breakCoordinator?.observeRestInput($0) }
 
         eventListenerTask = Task {
             for await event in breakCoordinator.events {
@@ -482,6 +485,8 @@ final class AppCoordinator: ObservableObject {
     }
 
     private func stopCoordinator() {
+        restInputMonitor.stop()
+        coordinator?.onEnforcementStateChanged = nil
         eventListenerTask?.cancel()
         eventListenerTask = nil
         coordinator?.stop()
@@ -513,25 +518,37 @@ final class AppCoordinator: ObservableObject {
     }
 
     private func carriedStateForToday() -> EnforcementState {
-        guard Calendar.current.isDateInToday(carriedEnforcementDay) else { return EnforcementState() }
+        var state = carriedEnforcementState
+        if !Calendar.current.isDateInToday(carriedEnforcementDay) {
+            state = EnforcementState(waitingForRestReturn: state.waitingForRestReturn)
+        }
         // The coordinator carries a disabled schedule's slot without knowing whether the
         // schedule still exists; a deleted one's slot stops here.
-        var state = carriedEnforcementState
         let ids = Set(schedules.map(\.id))
         state.pendingBreakDates = state.pendingBreakDates.filter { ids.contains($0.key) }
         return state
     }
 
-    /// Captures from the live coordinator. It runs with every schedule off too, and hands on the
-    /// state of schedules it was not given.
-    private func saveEnforcementState() {
+    private func queueBreakTrackingSave() {
+        guard breakTrackingSave == nil else { return }
+        breakTrackingSave = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            self?.saveBreakTracking()
+        }
+    }
+
+    private func saveBreakTracking() {
+        breakTrackingSave?.cancel()
+        breakTrackingSave = nil
         if let coordinator {
             carriedEnforcementState = coordinator.captureEnforcementState()
-            carriedEnforcementDay = Date()
+            carriedEnforcementDay = coordinator.currentStatistics.date
         }
-        guard let data = try? JSONEncoder().encode(carriedEnforcementState) else { return }
-        UserDefaults.standard.set(data, forKey: "enforcementState")
-        UserDefaults.standard.set(carriedEnforcementDay, forKey: "enforcementStateDay")
+        let snapshot = BreakTrackingSnapshot(history: breakHistory, statistics: todayStats,
+                                             enforcement: carriedEnforcementState,
+                                             enforcementDay: carriedEnforcementDay)
+        guard let data = try? JSONEncoder().encode(snapshot) else { return }
+        UserDefaults.standard.set(data, forKey: Self.breakTrackingKey)
     }
 
     // MARK: - Pomodoro
@@ -581,7 +598,7 @@ final class AppCoordinator: ObservableObject {
         guard let session = try? JSONDecoder().decode(PomodoroSession.self, from: data) else { return }
         guard session.isRestorable(now: Date()) else {
             breakHistory = breakHistory.recordingAbandoned(session)
-            saveHistory()
+            saveBreakTracking()
             return
         }
         let level = strictestEnabledLevel
@@ -593,7 +610,7 @@ final class AppCoordinator: ObservableObject {
         // Captured before the teardown: every counter below lives on the coordinator instance,
         // so a rebuild would otherwise re-arm the daily cap from zero and restart the interval
         // cycle -- editing a schedule at noon quietly undid the morning's enforcement.
-        saveEnforcementState()
+        saveBreakTracking()
         let pauseDeadline = pausedUntil
         // A session keeps its own level across a rebuild (S87 picks it at start), gated again here.
         let session = coordinator?.pomodoroSession
@@ -713,20 +730,21 @@ final class AppCoordinator: ObservableObject {
                 updateMenuBarTimer()
             }
 
-        case .statisticsUpdated(let stats):
-            todayStats = stats
-            saveStatistics()
-            updateDailyHistory(stats)
+        case .statisticsUpdated:
+            break
 
         case .pomodoroDropped(let session):
             breakHistory = breakHistory.recordingAbandoned(session)
-            saveHistory()
+            saveBreakTracking()
         }
         refreshQuickActions()
         localStatusPublisher.refreshForPlanChange()
     }
 
     private func refreshQuickActions() {
+        if pendingBreakTarget != coordinator?.pendingBreakTarget {
+            pendingBreakTarget = coordinator?.pendingBreakTarget
+        }
         let available = coordinator?.canStartBreakNow == true
         if canStartBreakNow != available { canStartBreakNow = available }
         let waiting = coordinator?.isWaitingForWork == true
@@ -799,13 +817,13 @@ final class AppCoordinator: ObservableObject {
         refreshQuickActions()
     }
 
-    func startBreakNow() {
-        coordinator?.startBreakNow()
+    func startBreakNow(target: UUID) {
+        coordinator?.startBreakNow(target: target)
         refreshQuickActions()
     }
 
-    func skipNextBreak() {
-        coordinator?.skipNextBreak()
+    func skipNextBreak(target: UUID) {
+        coordinator?.skipNextBreak(target: target)
     }
 
     func pauseSchedule(for duration: TimeInterval) {
@@ -834,12 +852,14 @@ final class AppCoordinator: ObservableObject {
         let center = NSWorkspace.shared.notificationCenter
         center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
+                self?.systemIsSleeping = true
                 self?.coordinator?.handleSystemSleep()
                 self?.localStatusPublisher.refreshForPlanChange()
             }
         }
         center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
+                self?.systemIsSleeping = false
                 self?.coordinator?.handleSystemWake()
                 self?.localStatusPublisher.refreshForPlanChange()
             }
@@ -848,12 +868,14 @@ final class AppCoordinator: ObservableObject {
         let distributed = DistributedNotificationCenter.default()
         distributed.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
+                self?.screenIsLocked = true
                 self?.coordinator?.handleScreenLock()
                 self?.localStatusPublisher.refreshForPlanChange()
             }
         }
         distributed.addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
+                self?.screenIsLocked = false
                 self?.coordinator?.handleScreenUnlock()
                 self?.localStatusPublisher.refreshForPlanChange()
             }
@@ -892,7 +914,7 @@ final class AppCoordinator: ObservableObject {
         if let coordinator {
             coordinator.refreshDailyRollover()
         } else if todayStats.resetDailyIfNeeded(currentDate: Date()) {
-            saveStatistics()
+            saveBreakTracking()
         }
     }
 

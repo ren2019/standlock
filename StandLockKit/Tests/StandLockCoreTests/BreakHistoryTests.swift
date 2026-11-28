@@ -323,7 +323,7 @@ struct BreakHistoryTests {
     // MARK: - Recording a day
 
     private func stats(completed: Int = 0, skipped: Int = 0, tallies: PomodoroTallies? = nil) -> BreakStatistics {
-        var stats = BreakStatistics()
+        var stats = BreakStatistics(date: date("2026-06-01"))
         stats.breaksCompleted = completed
         stats.breaksSkipped = skipped
         stats.pomodoroTallies = tallies
@@ -333,21 +333,21 @@ struct BreakHistoryTests {
     @Test func recordDayCopiesCountersAndTallies() {
         var history = BreakHistory()
         let tallies = PomodoroTallies(focusSeconds: 1500, rounds: 1)
-        let wrote = history.recordDay(stats(completed: 2, skipped: 1, tallies: tallies), on: "2026-06-01",
-                                      hasActiveSchedule: true, averageBreakDuration: 300)
+        let wrote = history.recordDay(stats(completed: 2, skipped: 1, tallies: tallies),
+                                      hasActiveSchedule: true)
         #expect(wrote)
         let record = history.record(for: "2026-06-01")
         #expect(record?.breaksCompleted == 2)
         #expect(record?.breaksSkipped == 1)
-        #expect(record?.totalBreakDuration == TimeInterval(600))
+        #expect(record?.totalBreakDuration == 0)
         #expect(record?.pomodoroTallies == tallies)
     }
 
     @Test func recordDaySkipsZeroedCounters() {
         var history = BreakHistory()
-        let zeroed = history.recordDay(stats(), on: "2026-06-01", hasActiveSchedule: true, averageBreakDuration: 300)
-        let emptyTallies = history.recordDay(stats(tallies: PomodoroTallies()), on: "2026-06-01",
-                                             hasActiveSchedule: true, averageBreakDuration: 300)
+        let zeroed = history.recordDay(stats(), hasActiveSchedule: true)
+        let emptyTallies = history.recordDay(stats(tallies: PomodoroTallies()),
+                                             hasActiveSchedule: true)
         #expect(!zeroed)
         #expect(!emptyTallies)
         #expect(history.records.isEmpty)
@@ -357,8 +357,8 @@ struct BreakHistoryTests {
     @Test func recordDayAcceptsTalliesWithoutBreaks() {
         var history = BreakHistory()
         let tallies = PomodoroTallies(sessionsAbandoned: 1)
-        let wrote = history.recordDay(stats(tallies: tallies), on: "2026-06-01",
-                                      hasActiveSchedule: false, averageBreakDuration: 300)
+        let wrote = history.recordDay(stats(tallies: tallies),
+                                      hasActiveSchedule: false)
         #expect(wrote)
         #expect(history.record(for: "2026-06-01")?.pomodoroTallies == tallies)
     }
@@ -367,8 +367,8 @@ struct BreakHistoryTests {
     /// keeps its scheduled credit (the step 4 run saw the streak drop 19 to 18).
     @Test func recordDayKeepsEarlierScheduledFlag() {
         var history = BreakHistory()
-        history.recordDay(stats(completed: 1), on: "2026-06-01", hasActiveSchedule: true, averageBreakDuration: 300)
-        history.recordDay(stats(completed: 2), on: "2026-06-01", hasActiveSchedule: false, averageBreakDuration: 300)
+        history.recordDay(stats(completed: 1), hasActiveSchedule: true)
+        history.recordDay(stats(completed: 2), hasActiveSchedule: false)
         #expect(history.record(for: "2026-06-01")?.hadActiveSchedule == true)
     }
 
@@ -407,7 +407,7 @@ struct BreakHistoryTests {
         var history = BreakHistory()
         history.upsert(makeRecord("2026-06-01", completed: 6, skipped: 1, duration: 1800))
         let tallies = PomodoroTallies(focusSeconds: 1500, rounds: 1)
-        history.recordDay(stats(tallies: tallies), on: "2026-06-01", hasActiveSchedule: true, averageBreakDuration: 300)
+        history.recordDay(stats(tallies: tallies), hasActiveSchedule: true)
         let record = history.record(for: "2026-06-01")
         #expect(record?.breaksCompleted == 6)
         #expect(record?.breaksSkipped == 1)

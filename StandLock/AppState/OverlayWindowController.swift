@@ -34,10 +34,10 @@ final class OverlayWindowController: LockPresenting {
     private var lastScreenChangeHandled: Date = .distantPast
     private var policyBeforeOverlay: NSApplication.ActivationPolicy = .accessory
 
-    var onSkip: (() -> Void)?
-    var onComplete: (() -> Void)?
-    var onEscape: (() -> Void)?
-    var onPostpone: (() -> Void)?
+    var onSkip: ((Date) -> Void)?
+    var onComplete: ((Date, Bool) -> Void)?
+    var onEscape: ((Date) -> Void)?
+    var onPostpone: ((Date) -> Void)?
 
     nonisolated init(languageStore: LanguageStore, themeStore: ThemeStore) {
         self.languageStore = languageStore
@@ -154,21 +154,22 @@ final class OverlayWindowController: LockPresenting {
                     self?.eventTapController?.stopBlockingInput()
                 },
                 onSkip: { [weak self] in
+                    let now = Date()
                     guard let self, self.presentationID == id,
-                          self.flexibleProgress != nil || !self.isScheduledBreak || Date() < self.endDate else { return }
-                    self.onSkip?()
+                          self.flexibleProgress != nil || !self.isScheduledBreak || now < self.endDate else { return }
+                    self.onSkip?(now)
                 },
                 onPostpone: { [weak self] in
                     guard self?.presentationID == id else { return }
-                    self?.onPostpone?()
+                    self?.onPostpone?(Date())
                 },
                 onEscape: { [weak self] in
                     guard self?.presentationID == id else { return }
                     self?.handleEscape()
                 },
                 onComplete: { [weak self] in
-                    guard self?.presentationID == id else { return }
-                    self?.onComplete?()
+                    guard let self, self.presentationID == id else { return }
+                    self.onComplete?(Date(), !self.waitsForReturn)
                 }
             )
             window.setContent(LocalizedRoot(store: languageStore) { contentView })
@@ -210,8 +211,7 @@ final class OverlayWindowController: LockPresenting {
     }
 
     private func handleEscape() {
-        dismissOverlay()
-        onEscape?()
+        onEscape?(Date())
     }
 
     private func forceFocus() {
@@ -250,7 +250,7 @@ final class OverlayWindowController: LockPresenting {
 
         guard isShowing else { return }
         if endDate <= now && !waitsForReturn {
-            onComplete?()
+            onComplete?(now, true)
             return
         }
         removeWindows()

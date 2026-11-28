@@ -406,13 +406,13 @@ struct BreakCoordinatorTests {
     @Test @MainActor
     func shortBreakIsNotSwallowedByShortIdle() async {
         let scheduler = MockScheduler()
-        scheduler.nextBreakTimeToReturn = Date().addingTimeInterval(0.05)
+        let due = Date().addingTimeInterval(0.05)
+        scheduler.nextBreakTimeToReturn = due
         let detector = MockDetector()
-        detector.contextToReturn = DetectionContext(idleDuration: 45)
         let locker = MockLocker()
 
         let coordinator = BreakCoordinator(scheduler: scheduler, detector: detector, locker: locker)
-        let schedule = makeSchedule(breakDuration: 30)
+        let schedule = makeSchedule(breakInterval: 120, breakDuration: 30)
         let prefs = AppPreferences(idleDetectionEnabled: true)
 
         var completedEvents: [CoordinatorEvent] = []
@@ -422,8 +422,9 @@ struct BreakCoordinatorTests {
             }
         }
 
-        coordinator.start(with: [schedule], preferences: prefs)
-        try? await Task.sleep(for: .milliseconds(300))
+        coordinator.start(with: [schedule], preferences: prefs, now: due - 120)
+        coordinator.observeRestInput(.available(at: due - 45))
+        #expect(await waitUntil { locker.showOverlayCalled })
 
         #expect(locker.showOverlayCalled)
         #expect(completedEvents.isEmpty)
@@ -435,13 +436,13 @@ struct BreakCoordinatorTests {
     @Test @MainActor
     func shortBreakStillCountsAfterMinuteIdle() async {
         let scheduler = MockScheduler()
-        scheduler.nextBreakTimeToReturn = Date().addingTimeInterval(0.05)
+        let due = Date().addingTimeInterval(0.05)
+        scheduler.nextBreakTimeToReturn = due
         let detector = MockDetector()
-        detector.contextToReturn = DetectionContext(idleDuration: 90)
         let locker = MockLocker()
 
         let coordinator = BreakCoordinator(scheduler: scheduler, detector: detector, locker: locker)
-        let schedule = makeSchedule(breakDuration: 30)
+        let schedule = makeSchedule(breakInterval: 120, breakDuration: 30)
         let prefs = AppPreferences(idleDetectionEnabled: true)
 
         var completedEvents: [CoordinatorEvent] = []
@@ -451,8 +452,9 @@ struct BreakCoordinatorTests {
             }
         }
 
-        coordinator.start(with: [schedule], preferences: prefs)
-        try? await Task.sleep(for: .milliseconds(300))
+        coordinator.start(with: [schedule], preferences: prefs, now: due - 120)
+        coordinator.observeRestInput(.available(at: due - 90))
+        #expect(await waitUntil { !completedEvents.isEmpty })
 
         #expect(!locker.showOverlayCalled)
         #expect(!completedEvents.isEmpty)
@@ -1354,7 +1356,6 @@ struct BreakCoordinatorTests {
         let scheduler = MockScheduler()
         scheduler.nextBreakTimeToReturn = Date().addingTimeInterval(0.05)
         let detector = MockDetector()
-        detector.contextToReturn = DetectionContext(idleDuration: flexible ? 300 : 0)
         let locker = MockLocker()
         let coordinator = BreakCoordinator(scheduler: scheduler, detector: detector, locker: locker)
         var completions = 0
@@ -1380,7 +1381,9 @@ struct BreakCoordinatorTests {
                 workScheduleMode: .flexible,
                 flexibleWork: FlexibleWorkSettings(breakInterval: 1800, breakDuration: 300)
             ))
-            coordinator.startWork(now: Date() - 1800)
+            let due = Date().addingTimeInterval(0.05)
+            coordinator.startWork(now: due - 1800)
+            coordinator.observeRestInput(.available(at: due - 300))
         } else {
             coordinator.start(with: [schedule], preferences: AppPreferences(waitForBreakReturn: true))
         }
@@ -1404,8 +1407,8 @@ struct BreakCoordinatorTests {
         suspend(deadline)
         suspend(deadline.addingTimeInterval(1))
 
-        let expectedCompletions = flexible ? 1 : 0
-        let expectedSkips = flexible ? 0 : 1
+        let expectedCompletions = 1
+        let expectedSkips = 0
         try #require(await waitUntil {
             completions == expectedCompletions && skips == expectedSkips
                 && statistics?.breaksCompleted == expectedCompletions
@@ -1413,8 +1416,9 @@ struct BreakCoordinatorTests {
         })
         #expect(!locker.isShowing)
         if !flexible {
-            #expect(coordinator.captureEnforcementState().repetitionIndices[schedule.id] == 0)
+            #expect(coordinator.captureEnforcementState().repetitionIndices[schedule.id] == 1)
         }
+        #expect(coordinator.captureEnforcementState().waitingForRestReturn != nil)
     }
 
     @Test(arguments: [Suspension.sleep, .lock]) @MainActor
@@ -1549,22 +1553,24 @@ struct BreakCoordinatorTests {
     @Test @MainActor
     func cycleAdvancesOnIdleCountedBreak() async {
         let scheduler = MockScheduler()
-        scheduler.nextBreakTimeToReturn = Date().addingTimeInterval(0.05)
+        let due = Date().addingTimeInterval(0.05)
+        scheduler.nextBreakTimeToReturn = due
         let detector = MockDetector()
-        detector.contextToReturn = DetectionContext(idleDuration: 600)
         let locker = MockLocker()
 
         let coordinator = BreakCoordinator(scheduler: scheduler, detector: detector, locker: locker)
-        let schedule = makeSchedule(breakDuration: 300)
+        let schedule = makeSchedule(breakInterval: 1200, breakDuration: 300)
         let prefs = AppPreferences(idleDetectionEnabled: true)
 
-        coordinator.start(with: [schedule], preferences: prefs)
-        // The armed timer captured its target at start; pushing the mock far out keeps the
-        // idle-counted break from re-firing in a tight loop during the sleep below.
-        scheduler.nextBreakTimeToReturn = Date().addingTimeInterval(600)
-        try? await Task.sleep(for: .milliseconds(300))
+        coordinator.start(with: [schedule], preferences: prefs, now: due - 1200)
+        coordinator.observeRestInput(.available(at: due - 600))
+        #expect(await waitUntil { coordinator.captureEnforcementState().waitingForRestReturn != nil })
 
         #expect(!locker.showOverlayCalled)
+        #expect(coordinator.captureEnforcementState().cycleIndices[schedule.id] == 1)
+        #expect(coordinator.localStatus().nextBreakAt == nil)
+        scheduler.nextBreakTimeToReturn = Date().addingTimeInterval(600)
+        coordinator.observeRestInput(.returned(at: Date()))
         #expect(lastCycleIndex(scheduler, for: schedule) == 1)
         coordinator.stop()
     }
@@ -1683,9 +1689,9 @@ struct BreakCoordinatorTests {
         coordinator.skipNextBreak()
         try? await Task.sleep(for: .milliseconds(100))
 
-        // The pending id was consumed when the overlay triggered, so the menu skip
-        // must not advance a second time.
-        #expect(lastCycleIndex(scheduler, for: schedule) == 1)
+        #expect(coordinator.captureEnforcementState().cycleIndices[schedule.id] == 1)
+        #expect(coordinator.currentStatistics.breaksSkipped == 0)
+        #expect(locker.isShowing)
         coordinator.stop()
     }
 
@@ -2648,10 +2654,12 @@ struct BreakCoordinatorCueTests {
         preferences: AppPreferences,
         firesIn delay: TimeInterval = 0.5,
         cueLead: TimeInterval = 0.1,
+        continuousQuiet: TimeInterval? = nil,
         detector: any ContextDetecting = MockDetector()
     ) -> Run {
         let scheduler = MockScheduler()
-        scheduler.nextBreakTimeToReturn = Date().addingTimeInterval(delay)
+        let due = Date().addingTimeInterval(delay)
+        scheduler.nextBreakTimeToReturn = due
         let locker = MockLocker()
         let coordinator = BreakCoordinator(
             scheduler: scheduler, detector: detector, locker: locker,
@@ -2672,7 +2680,12 @@ struct BreakCoordinatorCueTests {
                 }
             }
         }
-        coordinator.start(with: [makeSchedule()], preferences: preferences)
+        if let continuousQuiet {
+            coordinator.start(with: [makeSchedule()], preferences: preferences, now: due - continuousQuiet)
+            coordinator.observeRestInput(.available(at: due - continuousQuiet))
+        } else {
+            coordinator.start(with: [makeSchedule()], preferences: preferences)
+        }
         return Run(coordinator: coordinator, scheduler: scheduler, locker: locker, log: log, listener: listener)
     }
 
@@ -2716,7 +2729,7 @@ struct BreakCoordinatorCueTests {
 
         let idle = start(
             preferences: AppPreferences(idleDetectionEnabled: true, soundAfterBreak: true),
-            detector: clearContext(idle: 3600)
+            continuousQuiet: 60
         )
         #expect(await waitUntil { idle.log.entries.contains("completed") })
         idle.scheduler.nextBreakTimeToReturn = Date().addingTimeInterval(600)

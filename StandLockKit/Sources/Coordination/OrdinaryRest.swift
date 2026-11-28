@@ -1,0 +1,45 @@
+import Foundation
+import StandLockCore
+
+struct ScheduledRestRound {
+    let id = UUID()
+    let scheduleID: UUID
+    let dueAt: Date
+    let workStartedAt: Date
+    let target: TimeInterval
+}
+
+struct RestReturnCandidate {
+    let at: Date
+    let expiresAt: Date
+}
+
+struct RestObservation {
+    var id = UUID()
+    var quietSince: Date
+    var candidate: RestReturnCandidate?
+}
+
+struct RestPresentation {
+    let id = UUID()
+    let start: Date
+    let shownAt: Date
+    let scheduleID: UUID
+
+    func interval(endingAt end: Date, evidence: RestInterval.Evidence, outcome: RestInterval.Outcome?,
+                  isReminderOnly: Bool) -> RestInterval {
+        RestInterval(id: id, scheduleID: scheduleID, start: start, end: end,
+                     startEvidence: start < shownAt ? .inputEstimate : .fullscreen, endEvidence: evidence,
+                     observedFrom: shownAt, observedUntil: end, outcome: outcome, isReminderOnly: isReminderOnly ? true : nil)
+    }
+}
+
+/// A completed round whose next work block still needs a return input. Its pending interval
+/// belongs to the completed round even when a restart or day change clears the schedule counters.
+public struct RestReturnWait: Codable, Sendable {
+    public let roundID: UUID
+    public let scheduleID: UUID
+    public let completedAt: Date
+    var pendingInterval: RestInterval?
+    var tailDeadline: Date?
+}

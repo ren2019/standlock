@@ -28,15 +28,17 @@ public struct EnforcementState: Codable, Sendable {
     public var postponedScheduleID: UUID?
     public var postponedScheduleCount: Int = 0
     public var postponedScheduleSlot: Date?
+    public var waitingForRestReturn: RestReturnWait?
 
     private enum CodingKeys: String, CodingKey {
-        case dailyBreakCounts, escalationTiers, cycleIndices, repetitionIndices, pendingBreakDates
+        case dailyBreakCounts, escalationTiers, cycleIndices, repetitionIndices, pendingBreakDates, waitingForRestReturn
     }
 
     public init(dailyBreakCounts: [UUID: Int] = [:], escalationTiers: [UUID: Int] = [:],
                 cycleIndices: [UUID: Int] = [:], repetitionIndices: [UUID: Int] = [:],
                 pendingBreakDates: [UUID: Date] = [:], postponedScheduleID: UUID? = nil,
-                postponedScheduleCount: Int = 0, postponedScheduleSlot: Date? = nil) {
+                postponedScheduleCount: Int = 0, postponedScheduleSlot: Date? = nil,
+                waitingForRestReturn: RestReturnWait? = nil) {
         self.dailyBreakCounts = dailyBreakCounts
         self.escalationTiers = escalationTiers
         self.cycleIndices = cycleIndices
@@ -45,6 +47,7 @@ public struct EnforcementState: Codable, Sendable {
         self.postponedScheduleID = postponedScheduleID
         self.postponedScheduleCount = postponedScheduleCount
         self.postponedScheduleSlot = postponedScheduleSlot
+        self.waitingForRestReturn = waitingForRestReturn
     }
 }
 
@@ -103,7 +106,9 @@ public final class BreakCoordinator {
     private var isPaused: Bool { pausedUntil != nil }
     /// Set while the screen is locked or the machine is asleep. Distinct from `isPaused`, which
     /// is the user-facing pause; suspension only blocks work being started behind a dark screen.
-    private var isSuspended: Bool = false
+    private enum Suspension: Hashable { case sleep, screenLock }
+    private var suspensions: Set<Suspension> = []
+    private var isSuspended: Bool { !suspensions.isEmpty }
     /// When the first of sleep or lock arrived; a session's catch-up measures time away from it.
     private var suspendedAt: Date?
     /// Every break that comes on screen is set here (`presentBreak`) and every end clears it, so
@@ -140,6 +145,10 @@ public final class BreakCoordinator {
     /// The session's break has used its one postpone. Kept apart from `activeBreakCanPostpone`
     /// because a lock takes the break off screen and the return opens it afresh.
     private var pomodoroBreakPostponed = false
+    private var configuredPomodoroRestDuration: TimeInterval? {
+        guard let pomodoro, pomodoro.phase.isBreak else { return nil }
+        return pomodoro.duration(of: pomodoro.phase)
+    }
     /// What a rebuild or a quit carries on. A focus cover that is waiting (deferred, postponed)
     /// has not run: it is handed on owed in full from now, as `beginSuspension` does, because
     /// restore keeps a cover's end and a stale one would shorten or credit it.
@@ -177,12 +186,32 @@ public final class BreakCoordinator {
     /// Carried short-break positions of schedules this coordinator was not given, handed on the
     /// same way: with every schedule off the coordinator still runs, for a Pomodoro session.
     private var dormantRepetitionIndices: [UUID: Int] = [:]
+    private var ordinaryRound: ScheduledRestRound?
+    private var restObservation: RestObservation?
+    private var restPresentation: RestPresentation?
+    private var returnAfterDue: (roundID: UUID, observation: RestObservation, at: Date)?
+    private var waitingForRestReturn: RestReturnWait?
+    private var restTailTimer: Task<Void, Never>?
+    private var inputMonitoringAvailable = false
+    private var restObserverConfigured = false
+    private var sawSharingDeferral = false
+    private var priorDayRound: (id: UUID, capAvailable: Bool)?
+    public var onStatisticsUpdated: ((BreakStatistics) -> Void)?
+    public var onRestInputBoundary: (() -> Void)?
+    public var onRestInterval: ((RestInterval) -> Void)?
+    public var onEnforcementStateChanged: (() -> Void)?
+    public var onPriorDayCompletion: ((UUID, Date) -> Void)?
+    public var currentStatistics: BreakStatistics { statistics }
     public var exercises: [Exercise] = []
 
     /// Floor between a skip and the break it schedules, for the case where the anchored slot
     /// has already gone by.
     private static let minimumLeadTime: TimeInterval = 60
     private static let minimumIdleCredit: TimeInterval = 60
+    private static let unownedRestThreshold: TimeInterval = 300
+    private static let fullscreenLookback: TimeInterval = 300
+    private static let fullscreenTail: TimeInterval = 120
+    private static let briefFullscreen: TimeInterval = 1
 
     private let deferralPollingInterval: TimeInterval
     /// How long before a break `.breakCue(.approaching)` plays.
@@ -209,12 +238,13 @@ public final class BreakCoordinator {
                       statistics: BreakStatistics = BreakStatistics(),
                       restoring state: EnforcementState = EnforcementState(),
                       pomodoro carried: (session: PomodoroSession, level: DisciplineLevel)? = nil,
-                      launchGuard: LaunchGuard? = nil) {
+                      launchGuard: LaunchGuard? = nil, now: Date = Date()) {
         // First: the carried session below reopens its covered phase through the guard.
         self.launchGuard = launchGuard
         self.fixedSchedules = schedules
         self.preferences = preferences
         self.statistics = statistics
+        waitingForRestReturn = state.waitingForRestReturn
         dailyBreakCounts = state.dailyBreakCounts
         escalationTiers = state.escalationTiers
         cycleIndices = state.cycleIndices
@@ -234,19 +264,22 @@ public final class BreakCoordinator {
             let active = Set(activeSchedules.map(\.id))
             dormantPendingBreaks.merge(restoredPendingBreaks.filter { !active.contains($0.key) && $0.value > Date() }) { kept, _ in kept }
             restoredPendingBreaks = [:]
-            restorePomodoro(carried.session, level: carried.level)
+            restorePomodoro(carried.session, level: carried.level, now: now)
             return
         }
         if let id = state.postponedScheduleID {
             let count = max(1, state.postponedScheduleCount)
             if let schedule = activeSchedules.first(where: { $0.id == id && $0.isEnabled }) {
                 postponedSchedule = (schedule, count, state.postponedScheduleSlot)
+                ordinaryRound = ScheduledRestRound(scheduleID: id, dueAt: state.postponedScheduleSlot ?? now,
+                                                    workStartedAt: now, target: currentBreakDuration(for: schedule))
                 eventContinuation.yield(.breakDeferred(.postponed, nextAttempt: Date().addingTimeInterval(deferralPollingInterval)))
             } else {
                 dormantPostponedSchedule = (id, count, state.postponedScheduleSlot)
             }
         }
-        rearm()
+        closePendingRestInterval()
+        rearm(now: now)
     }
 
     /// Read this before `stop()`, which clears `escalationTiers` on its way out.
@@ -264,7 +297,8 @@ public final class BreakCoordinator {
             pendingBreakDates: pendingBreakDates,
             postponedScheduleID: postponedSchedule?.schedule.id ?? dormantPostponedSchedule?.id,
             postponedScheduleCount: postponedSchedule?.count ?? dormantPostponedSchedule?.count ?? 0,
-            postponedScheduleSlot: postponedSchedule?.slot ?? dormantPostponedSchedule?.slot
+            postponedScheduleSlot: postponedSchedule?.slot ?? dormantPostponedSchedule?.slot,
+            waitingForRestReturn: waitingForRestReturn
         )
     }
 
@@ -304,6 +338,10 @@ public final class BreakCoordinator {
         currentBreak = nil
         currentSource = nil
         escalationTiers.removeAll()
+        restTailTimer?.cancel()
+        restTailTimer = nil
+        finishRestPresentation(at: Date(), evidence: .interruption, outcome: nil)
+        restObservation = nil
     }
 
     /// Ignored while a Pomodoro session runs: stop the session instead.
@@ -357,6 +395,8 @@ public final class BreakCoordinator {
     /// Rolls the daily counters over when the calendar day has changed. Safe to call often --
     /// it is a no-op while the recorded day is still the current one.
     public func refreshDailyRollover(now: Date = Date()) {
+        let pendingAtBoundary = restObserverConfigured && pendingBreakScheduleID != nil
+            && pendingBreakDate.map { $0 <= now } == true
         guard rolloverIfNeeded(now: now) else { return }
         // Re-arm on every rollover: a schedule that exhausted its daily cap left no timer
         // behind, and a timer armed before midnight was computed from the old day's cycle
@@ -364,48 +404,61 @@ public final class BreakCoordinator {
         // cancels any pending timer itself). Nothing may be armed behind a locked or
         // sleeping screen, while paused the timer holds the resume task, and re-arming
         // during a deferral would cancel the poll loop and lose the deferred break.
-        if !isPaused && !isSuspended && !isDeferringBreak && !isStartingBreakEarly && currentBreak == nil {
+        if !pendingAtBoundary && !isPaused && !isSuspended && !isDeferringBreak && !isStartingBreakEarly && currentBreak == nil {
             scheduleNextBreak(now: now)
         }
     }
 
     @discardableResult
     private func rolloverIfNeeded(now: Date = Date()) -> Bool {
+        let retiringDate = statistics.date
         guard statistics.resetDailyIfNeeded(currentDate: now) else { return false }
+        if let round = ordinaryRound, Calendar.current.isDate(round.dueAt, inSameDayAs: retiringDate),
+           let schedule = activeSchedules.first(where: { $0.id == round.scheduleID }) {
+            priorDayRound = (round.id, !isCapReached(schedule))
+        }
         statistics.resetWeeklyIfNeeded(currentDate: now)
         dailyBreakCounts.removeAll()
         // Progressive enforcement escalates within a day; a new day starts from the base tier.
         escalationTiers.removeAll()
         // Every day starts the interval cycle from its first entry.
         cycleIndices.removeAll()
+        onStatisticsUpdated?(statistics)
         eventContinuation.yield(.statisticsUpdated(statistics))
         return true
     }
 
-    private func updateStatistics(_ mutate: (inout BreakStatistics) -> Void) {
-        rolloverIfNeeded()
+    private func updateStatistics(now: Date = Date(), _ mutate: (inout BreakStatistics) -> Void) {
+        rolloverIfNeeded(now: now)
         mutate(&statistics)
+        onStatisticsUpdated?(statistics)
         eventContinuation.yield(.statisticsUpdated(statistics))
     }
 
     public func handleSystemSleep(now: Date = Date()) {
-        beginSuspension(now: now)
+        beginSuspension(.sleep, now: now)
     }
 
     public func handleSystemWake(now: Date = Date()) {
-        endSuspension(now: now)
+        endSuspension(.sleep, now: now)
     }
 
     public func handleScreenLock(now: Date = Date()) {
-        beginSuspension(now: now)
+        beginSuspension(.screenLock, now: now)
     }
 
     public func handleScreenUnlock(now: Date = Date()) {
-        endSuspension(now: now)
+        endSuspension(.screenLock, now: now)
     }
 
-    private func beginSuspension(now: Date) {
-        isSuspended = true
+    private func beginSuspension(_ reason: Suspension, now: Date) {
+        if isSuspended {
+            suspensions.insert(reason)
+            return
+        }
+        interruptRestObservation(at: now)
+        suspensions.insert(reason)
+
         flexibleWorkStarted = false
         // A covered phase that is waiting (deferred, postponed) has not run yet: it is owed in
         // full from here, so only time away can credit it.
@@ -418,10 +471,10 @@ public final class BreakCoordinator {
         if usesFlexibleWork && pomodoro == nil { eventContinuation.yield(.scheduleIdle) }
     }
 
-    /// Wake and unlock often both arrive; a session catches up on the first only.
-    private func endSuspension(now: Date) {
-        guard isSuspended else { return }
-        isSuspended = false
+    private func endSuspension(_ reason: Suspension, now: Date) {
+        guard suspensions.remove(reason) != nil, !isSuspended else { return }
+        beginRestObservation(at: now)
+
         let awayFrom = suspendedAt
         suspendedAt = nil
         if pomodoro != nil {
@@ -430,7 +483,7 @@ public final class BreakCoordinator {
         } else if isPaused {
             armPauseTimer(now: now, expiredReason: .expired)
         } else {
-            rearm()
+            rearm(now: now)
         }
     }
 
@@ -438,22 +491,21 @@ public final class BreakCoordinator {
         breakTimer?.cancel()
         breakTimer = nil
         clearPendingBreak()
-        if locker.isShowing {
-            // A session's break waits for the return instead (S84): time away may cover it.
-            let isSessionBreak = currentSource?.schedule == nil && pomodoro != nil
-            if let event = currentBreak, let source = currentSource, !isSessionBreak,
-               event.flexibleProgress != nil, now >= deadline(for: event) {
-                completeBreak(event: event, source: source)
-                return
-            }
-            locker.dismissOverlay()
-            if let event = currentBreak, !isSessionBreak {
-                eventContinuation.yield(.breakSkipped(event))
-                countSkippedBreak()
-            }
-            currentBreak = nil
-            currentSource = nil
+        guard let event = currentBreak, let source = currentSource else { return }
+
+        let isSessionBreak = source.schedule == nil && pomodoro != nil
+        if source.schedule != nil, now >= deadline(for: event) {
+            completeBreak(event: event, source: source, now: now, ending: .interruption, waitsForInput: true)
+            return
         }
+        locker.dismissOverlay()
+        if !isSessionBreak {
+            finishRestPresentation(at: now, evidence: .interruption, outcome: .skipped)
+            eventContinuation.yield(.breakSkipped(event))
+            countSkippedBreak(now: now)
+        }
+        currentBreak = nil
+        currentSource = nil
     }
 
     public var isWaitingForWork: Bool { workActivity != nil }
@@ -502,7 +554,13 @@ public final class BreakCoordinator {
     /// Replaces the armed slot with a user-requested break. The same timer owns the countdown
     /// and buffer, so cancelling either the plan or the timer cannot leave an early break behind.
     public func startBreakNow(now: Date = Date()) {
-        guard let schedule = scheduleForBreakNow(at: now) else { return }
+        guard let target = pendingBreakTarget else { return }
+        startBreakNow(target: target, now: now)
+    }
+
+    public func startBreakNow(target: UUID, now: Date = Date()) {
+        guard pendingBreakTarget == target, let schedule = scheduleForBreakNow(at: now) else { return }
+        recordExplicitRestInput(at: now)
         let originalSlot = pendingBreakDate
         let delay = ScheduleDraft.clamped(preferences.breakNowDelaySeconds, to: AppPreferences.breakNowDelayRange)
         let date = max(now.addingTimeInterval(TimeInterval(delay)), launchGuard?.notBefore ?? now)
@@ -520,24 +578,35 @@ public final class BreakCoordinator {
             }
             // The user is taking this break now. Idle credit and automatic deferrals only
             // decide whether to show a scheduled reminder.
-            await self.triggerBreak(for: .schedule(schedule, slot: originalSlot), context: .clear)
+            await self.triggerBreak(for: .schedule(schedule, slot: originalSlot), context: .clear, early: true)
         }
     }
 
-    /// Ignored while a Pomodoro session runs: use `skipPomodoroPhase()`.
-    public func skipNextBreak() {
-        guard pomodoro == nil else { return }
-        if usesFlexibleWork, pendingBreakScheduleID == nil && postponedSchedule == nil { return }
+    /// The round targeted by the menu as rendered. A delayed action must use this same ID.
+    public var pendingBreakTarget: UUID? {
+        guard !isPaused, !isSuspended, pomodoro == nil, currentBreak == nil,
+              pendingBreakScheduleID != nil || postponedSchedule != nil else { return nil }
+        return ordinaryRound?.id
+    }
+
+    public func skipNextBreak(now: Date = Date()) {
+        guard let target = pendingBreakTarget else { return }
+        skipNextBreak(target: target, now: now)
+    }
+
+    public func skipNextBreak(target: UUID, now: Date = Date()) {
+        guard pendingBreakTarget == target else { return }
+        recordExplicitRestInput(at: now, outcome: .skipped)
         breakTimer?.cancel()
         breakTimer = nil
         if let id = pendingBreakScheduleID {
             cycleIndices[id, default: 0] += 1
         }
-        let anchor = skipAnchor(slot: pendingBreakDate)
+        let anchor = skipAnchor(slot: pendingBreakDate, now: now)
         clearPendingBreak()
         postponedSchedule = nil
-        countSkippedBreak()
-        scheduleNextBreak(searchFrom: anchor)
+        countSkippedBreak(now: now)
+        scheduleNextBreak(now: now, searchFrom: anchor)
     }
 
     public func skipActiveBreak(now: Date = Date()) {
@@ -551,17 +620,18 @@ public final class BreakCoordinator {
             let maxTier = (currentSchedule?.disciplineLevel.enforcementPolicy(preferences: preferences).tiers.count ?? 5) - 1
             escalationTiers[scheduleID, default: 0] = min(escalationTiers[scheduleID, default: 0] + 1, maxTier)
         }
+        finishRestPresentation(at: now, evidence: .explicitAction, outcome: .skipped)
         locker.dismissOverlay()
         eventContinuation.yield(.breakSkipped(event))
-        countSkippedBreak()
+        countSkippedBreak(now: now)
         let source = currentSource
-        let anchor = source?.schedule == nil ? nil : skipAnchor(slot: source?.scheduledSlot ?? event.scheduledAt)
+        let anchor = source?.schedule == nil ? nil : skipAnchor(slot: source?.scheduledSlot ?? event.scheduledAt, now: now)
         currentBreak = nil
         currentSource = nil
-        afterBreak(source, searchFrom: anchor)
+        afterBreak(source, now: now, searchFrom: anchor)
     }
 
-    public func escapeActiveBreak() {
+    public func escapeActiveBreak(now: Date = Date()) {
         guard let event = currentBreak else { return }
         if isFocusCover(currentSource) {
             endFocusCover(.breakEscaped(event), playCue: false)
@@ -571,9 +641,10 @@ public final class BreakCoordinator {
             let maxTier = (currentSchedule?.disciplineLevel.enforcementPolicy(preferences: preferences).tiers.count ?? 5) - 1
             escalationTiers[scheduleID, default: 0] = min(escalationTiers[scheduleID, default: 0] + 1, maxTier)
         }
+        finishRestPresentation(at: now, evidence: .explicitAction, outcome: .escaped)
         locker.dismissOverlay()
         eventContinuation.yield(.breakEscaped(event))
-        updateStatistics {
+        updateStatistics(now: now) {
             $0.breaksEscaped += 1
             $0.weeklyEscapeCount += 1
         }
@@ -581,7 +652,7 @@ public final class BreakCoordinator {
         currentBreak = nil
         currentSource = nil
         // An emergency exit must leave time to change a hostile or accidentally tiny interval.
-        afterBreak(source, searchFrom: Date())
+        afterBreak(source, now: now, searchFrom: now)
     }
 
     /// Closes the break screen without counting a skip and brings the same break back, at full
@@ -592,6 +663,7 @@ public final class BreakCoordinator {
         if source.schedule != nil, now >= deadline(for: event) { return }
         breakTimer?.cancel()
         breakTimer = nil
+        finishRestPresentation(at: now, evidence: .explicitAction, outcome: .deferred)
         locker.dismissOverlay()
         currentBreak = nil
         currentSource = nil
@@ -607,7 +679,7 @@ public final class BreakCoordinator {
             postponed = source
         }
         eventContinuation.yield(.breakDeferred(.postponed, nextAttempt: Date().addingTimeInterval(deferralPollingInterval)))
-        updateStatistics { $0.breaksDeferred += 1 }
+        updateStatistics(now: now) { $0.breaksDeferred += 1 }
         startPostponeWait(for: postponed)
     }
 
@@ -638,7 +710,12 @@ public final class BreakCoordinator {
                 }
                 // A postponed break carried in from before an unclean exit returns here, not
                 // through `scheduleNextBreak`.
-                if Date() >= self.postponeReturnDate(since: since) {
+                let returnDate = self.postponeReturnDate(since: since)
+                if Date() >= returnDate {
+                    if source.schedule != nil {
+                        await self.waitForRestInput(at: returnDate)
+                        guard !Task.isCancelled else { return }
+                    }
                     self.clearPendingBreak()
                     if source.schedule == nil { self.postponedExternal = nil } else { self.postponedSchedule = nil }
                     self.presentBreak(for: source, context: context, canPostpone: source.schedule != nil)
@@ -658,10 +735,13 @@ public final class BreakCoordinator {
         event.flexibleProgress?.deadline ?? event.scheduledAt.addingTimeInterval(event.duration)
     }
 
-    public func completeActiveBreak(now: Date = Date()) {
+    public func completeActiveBreak(now: Date = Date(), automatically: Bool = false) {
         guard let event = currentBreak, let source = currentSource else { return }
         if let progress = event.flexibleProgress, now < progress.deadline { return }
-        completeBreak(event: event, source: source)
+        if automatically && now < deadline(for: event) { return }
+        let ending: RestInterval.Evidence = automatically ? .unknown : .explicitAction
+        completeBreak(event: event, source: source, now: now, ending: ending,
+                      waitsForInput: automatically && source.schedule != nil)
     }
 
     /// Keeps the fixed profile current while flexible work or an in-progress break owns the timer.
@@ -735,6 +815,7 @@ public final class BreakCoordinator {
     /// one: a zero-length phase would loop. Ends an active pause, which shares the timer slot.
     public func startPomodoro(_ configuration: PomodoroConfiguration, level: DisciplineLevel, now: Date = Date()) {
         guard pomodoro == nil, currentBreak == nil else { return }
+        suspendForPomodoro(at: now)
         if isPaused {
             pausedUntil = nil
             eventContinuation.yield(.scheduleResumed(.manual))
@@ -752,13 +833,13 @@ public final class BreakCoordinator {
 
     /// Ends the session as abandoned; no skip is counted. Refused while its break is on screen:
     /// the overlay's own exits apply there.
-    public func stopPomodoro() {
+    public func stopPomodoro(now: Date = Date()) {
         guard pomodoro != nil, currentBreak == nil else { return }
         breakTimer?.cancel()
         breakTimer = nil
         clearPendingBreak()
         postponedExternal = nil
-        endPomodoro(.stopped)
+        endPomodoro(.stopped, now: now)
     }
 
     /// Picks up a session saved before a relaunch or a coordinator rebuild, caught up as after
@@ -766,6 +847,7 @@ public final class BreakCoordinator {
     /// form's ranges is dropped.
     public func restorePomodoro(_ session: PomodoroSession, level: DisciplineLevel, now: Date = Date()) {
         guard pomodoro == nil, currentBreak == nil, var session = session.bounded(now: now) else { return }
+        suspendForPomodoro(at: now)
         // Time the app was not running, or a deferral, was not rest: a break opens in full. The
         // saved phase end cannot tell an on-screen break from a waiting one, whose end is stale.
         // A covered focus keeps its wall-clock end: a full restart on every relaunch would keep a
@@ -817,12 +899,12 @@ public final class BreakCoordinator {
     /// `resetIntervalOnSkip`, which is what makes a skip cost the time it saved, and when a search
     /// from `now` cannot get past the slot: outside the schedule's hours, or too near their end,
     /// it lands on the same break, and the skip would count while the break stayed.
-    private func skipAnchor(slot: Date?) -> Date? {
+    private func skipAnchor(slot: Date?, now: Date) -> Date? {
         guard let slot, preferences.resetIntervalOnSkip else { return slot }
         if usesFlexibleWork { return nil }
         guard let schedule = activeSchedules.first(where: { $0.id == pendingBreakScheduleID }),
               let next = scheduler.nextBreakTime(
-                for: schedule, after: Date(), cycleIndex: cycleIndices[schedule.id, default: 0]
+                for: schedule, after: now, cycleIndex: cycleIndices[schedule.id, default: 0]
               )
         else { return nil }
         return next <= slot ? slot : nil
@@ -836,17 +918,17 @@ public final class BreakCoordinator {
 
     // MARK: - Private
 
-    private func rearm() {
+    private func rearm(now: Date = Date()) {
         if let request = postponedExternal {
             startPostponeWait(for: .external(request))
         } else if pomodoro != nil {
-            scheduleNextBreak()
+            scheduleNextBreak(now: now)
         } else if let postponedSchedule {
             startPostponeWait(for: .schedule(
                 postponedSchedule.schedule, postponeCount: postponedSchedule.count, slot: postponedSchedule.slot
             ))
         } else {
-            scheduleNextBreak()
+            scheduleNextBreak(now: now)
         }
     }
 
@@ -873,7 +955,7 @@ public final class BreakCoordinator {
     /// `searchFrom` is the moment the next interval is measured from. It differs from `now` only
     /// when `resetIntervalOnSkip` is off, where the skipped slot stays the anchor so a skip
     /// neither buys work time nor pulls the next break closer.
-    private func scheduleNextBreak(now: Date = Date(), searchFrom: Date? = nil) {
+    private func scheduleNextBreak(now: Date = Date(), searchFrom: Date? = nil, keepMinimumLead: Bool = true) {
         if pomodoro != nil {
             rolloverIfNeeded(now: now)
             armOpenPhase()
@@ -884,6 +966,17 @@ public final class BreakCoordinator {
         breakTimer = nil
         rolloverIfNeeded(now: now)
         clearPendingBreak()
+        ordinaryRound = nil
+        returnAfterDue = nil
+        if let wait = waitingForRestReturn, !activeSchedules.contains(where: { $0.id == wait.scheduleID && $0.isEnabled }) {
+            closePendingRestInterval()
+            waitingForRestReturn = nil
+            onEnforcementStateChanged?()
+        }
+        if waitingForRestReturn != nil {
+            eventContinuation.yield(.scheduleIdle)
+            return
+        }
         if usesFlexibleWork {
             let schedule = flexibleSchedule
             guard !isCapReached(schedule) else {
@@ -896,7 +989,7 @@ public final class BreakCoordinator {
                 return
             }
             let date = (searchFrom ?? now).addingTimeInterval(schedule.interval(at: cycleIndices[schedule.id, default: 0]))
-            armBreak(for: schedule, date: date, now: now, isAnchored: searchFrom != nil)
+            armBreak(for: schedule, date: date, now: now, workStartedAt: searchFrom ?? now, isAnchored: searchFrom != nil && keepMinimumLead)
             return
         }
 
@@ -930,16 +1023,22 @@ public final class BreakCoordinator {
             eventContinuation.yield(.scheduleIdle)
             return
         }
-        armBreak(for: target.schedule, date: target.date, now: now, isAnchored: searchFrom != nil)
+        let interval = target.schedule.interval(at: cycleIndices[target.schedule.id, default: 0])
+        let inferredStart = target.date - interval
+        let workStartedAt = restored[target.schedule.id] == target.date ? inferredStart : max(searchFrom ?? now, inferredStart)
+        armBreak(for: target.schedule, date: target.date, now: now, workStartedAt: workStartedAt,
+                 isAnchored: searchFrom != nil && keepMinimumLead)
     }
 
-    private func armBreak(for schedule: Schedule, date: Date, now: Date, isAnchored: Bool) {
+    private func armBreak(for schedule: Schedule, date: Date, now: Date, workStartedAt: Date, isAnchored: Bool) {
         // An anchored slot can already have gone by; a break must never open right on top of the
         // skip that scheduled it. The unanchored path keeps its exact slot, short ones included.
         var fireDate = isAnchored ? max(date, now.addingTimeInterval(Self.minimumLeadTime)) : date
         if let launchGuard { fireDate = max(fireDate, launchGuard.notBefore) }
         pendingBreakScheduleID = schedule.id
         pendingBreakDate = fireDate
+        ordinaryRound = ScheduledRestRound(scheduleID: schedule.id, dueAt: fireDate,
+                                            workStartedAt: workStartedAt, target: currentBreakDuration(for: schedule))
         eventContinuation.yield(.nextBreakScheduled(fireDate))
 
         breakTimer = Task {
@@ -959,7 +1058,9 @@ public final class BreakCoordinator {
             let remaining = fireDate.timeIntervalSince(Date())
             if remaining > 0 { try? await Task.sleep(for: .seconds(remaining)) }
             guard !Task.isCancelled else { return }
-            await self.triggerBreak(for: .schedule(schedule, slot: fireDate), context: context)
+            await self.waitForRestInput(at: fireDate)
+            guard !Task.isCancelled else { return }
+            await self.scheduledBreakDue(at: fireDate, context: context)
         }
     }
 
@@ -972,78 +1073,115 @@ public final class BreakCoordinator {
         eventContinuation.yield(.breakCue(.approaching))
     }
 
-    private func triggerBreak(for source: BreakSource, context: DetectionContext) async {
-        // The pending break is now active; a menu skip from here on must not advance again.
-        clearPendingBreak()
-        rolloverIfNeeded()
-        let schedule = source.schedule
-        // Idle is rest, and a focus cover is not a break.
-        if preferences.idleDetectionEnabled, !isFocusCover(source) {
-            let breakDuration = breakDuration(for: source)
-            // A break under a minute must not be swallowed by a glance away from the keyboard:
-            // idle counts as a break only once it reaches a minute, or the full break when longer.
-            if context.idleDuration >= max(breakDuration, Self.minimumIdleCredit) {
-                if let schedule, schedule.id == FlexibleWorkSettings.scheduleID {
-                    advanceScheduledBreak(for: schedule)
-                    presentBreak(for: source, context: context, canPostpone: false, idleCredit: context.idleDuration)
-                    return
-                }
-                let idleEvent = BreakEvent(
-                    scheduledAt: Date(), duration: breakDuration,
-                    level: level(of: source), scheduleId: schedule?.id
-                )
-                if let schedule {
-                    if var tracker = repetitionTrackers[schedule.id] {
-                        tracker.recordBreak()
-                        repetitionTrackers[schedule.id] = tracker
-                    }
-                    advanceScheduledBreak(for: schedule)
-                    escalationTiers[schedule.id] = 0
-                }
-                eventContinuation.yield(.breakCompleted(idleEvent))
-                countCompletedBreak()
-                afterBreak(source)
-                return
-            }
-        }
+    func scheduledBreakDue(at date: Date, context: DetectionContext, processingAt now: Date = Date()) async {
+        guard pendingBreakDate == date, let round = ordinaryRound,
+              let schedule = activeSchedules.first(where: { $0.id == round.scheduleID }) else { return }
+        await triggerBreak(for: .schedule(schedule, slot: date), context: context, dueAt: date, processingAt: now)
+    }
 
-        if let deferral = shouldDefer(context: context) {
-            // The deferred slot is still pending, so a menu skip during the poll loop
-            // must conclude it for this schedule.
+    private func triggerBreak(for source: BreakSource, context: DetectionContext,
+                              dueAt: Date? = nil, early: Bool = false, processingAt now: Date = Date()) async {
+        let effectiveAt = dueAt ?? now
+        let schedule = source.schedule
+        let wasDeferring = isDeferringBreak
+        let delayedReturn = ordinaryRound.flatMap { round in
+            self.returnAfterDue.flatMap { $0.roundID == round.id && dueAt != nil ? $0 : nil }
+        }
+        returnAfterDue = nil
+        clearPendingBreak()
+        rolloverIfNeeded(now: now)
+
+        if let schedule, let round = ordinaryRound,
+           !canSettle(round, schedule: schedule, at: effectiveAt) {
+            scheduleNextBreak(now: now)
+            return
+        }
+        let idleCredit = idleCredit(for: source, context: context, at: effectiveAt, early: early,
+                                    quietSince: delayedReturn?.observation.quietSince ?? restObservation?.quietSince)
+        let duration = breakDuration(for: source)
+        let fullCredit = idleCredit >= max(duration, Self.minimumIdleCredit)
+        let sharingActive = context.screenSharingActive && preferences.screenSharingDetectionEnabled
+        sawSharingDeferral = wasDeferring && sawSharingDeferral || sharingActive
+
+        if let deferral = shouldDefer(context: context), schedule != nil || !fullCredit || sawSharingDeferral {
             pendingBreakScheduleID = schedule?.id
-            pendingBreakDate = Date()
+            pendingBreakDate = dueAt ?? ordinaryRound?.dueAt ?? now
             isDeferringBreak = true
-            eventContinuation.yield(.breakDeferred(deferral, nextAttempt: Date().addingTimeInterval(deferralPollingInterval)))
-            updateStatistics { $0.breaksDeferred += 1 }
+            if let delayedReturn {
+                recordQuietInterval(delayedReturn.observation, until: delayedReturn.at, evidence: .inputEstimate,
+                                    owner: ordinaryRound)
+            }
+            eventContinuation.yield(.breakDeferred(deferral, nextAttempt: now.addingTimeInterval(deferralPollingInterval)))
+            updateStatistics(now: now) { $0.breaksDeferred += 1 }
             breakTimer = Task {
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(self.deferralPollingInterval))
                     guard !Task.isCancelled else { return }
                     let freshContext = await self.detector.currentContext()
-                    // Cancellation does not interrupt the await above, so re-check before
-                    // mutating: a menu skip during it already concluded this slot.
                     guard !Task.isCancelled else { return }
-                    if let newReason = self.shouldDefer(context: freshContext) {
-                        self.eventContinuation.yield(.breakDeferred(newReason, nextAttempt: Date().addingTimeInterval(self.deferralPollingInterval)))
-                    } else if self.shouldSkipAfterDeferral(reason: deferral) {
+                    self.sawSharingDeferral = self.sawSharingDeferral ||
+                        (freshContext.screenSharingActive && self.preferences.screenSharingDetectionEnabled)
+                    if let reason = self.shouldDefer(context: freshContext) {
+                        self.eventContinuation.yield(.breakDeferred(reason, nextAttempt: Date().addingTimeInterval(self.deferralPollingInterval)))
+                        continue
+                    }
+                    if self.sawSharingDeferral && self.preferences.screenSharingPostDeferral == .skipBreak {
+                        await self.waitForRestInput(at: Date())
+                        guard !Task.isCancelled else { return }
                         if let schedule { self.cycleIndices[schedule.id, default: 0] += 1 }
                         self.clearPendingBreak()
                         if self.isFocusCover(source) { self.recordPomodoroTally(.focusEnded) }
                         self.afterBreak(source)
-                        return
                     } else {
                         await self.triggerBreak(for: source, context: freshContext)
-                        return
                     }
+                    return
                 }
             }
             return
         }
 
+        if fullCredit {
+            if let schedule, let round = ordinaryRound {
+                if schedule.id == FlexibleWorkSettings.scheduleID {
+                    if let delayedReturn {
+                        recordQuietInterval(delayedReturn.observation, until: delayedReturn.at, evidence: .inputEstimate,
+                                    owner: ordinaryRound)
+                    }
+                    advanceScheduledBreak(for: schedule)
+                    presentBreak(for: source, context: context, canPostpone: false, idleCredit: idleCredit)
+                } else {
+                    settleIdleRound(round, schedule: schedule, at: effectiveAt, returnAt: delayedReturn?.at,
+                                    observation: delayedReturn?.observation ?? restObservation)
+                }
+            } else if schedule == nil {
+                let idleEvent = BreakEvent(scheduledAt: now, duration: duration, level: level(of: source), scheduleId: nil)
+                eventContinuation.yield(.breakCompleted(idleEvent))
+                countCompletedBreak(now: now, pomodoroDuration: configuredPomodoroRestDuration)
+                afterBreak(source, now: now)
+            }
+            return
+        }
+
+        if let delayedReturn {
+            recordQuietInterval(delayedReturn.observation, until: delayedReturn.at, evidence: .inputEstimate,
+                                    owner: ordinaryRound)
+        }
         if let schedule { advanceScheduledBreak(for: schedule) }
-        let idleCredit = preferences.idleDetectionEnabled && context.idleDuration >= Self.minimumIdleCredit
-            ? context.idleDuration : 0
         presentBreak(for: source, context: context, canPostpone: true, idleCredit: idleCredit)
+    }
+
+    private func idleCredit(for source: BreakSource, context: DetectionContext, at date: Date, early: Bool,
+                            quietSince: Date?) -> TimeInterval {
+        guard !early, preferences.idleDetectionEnabled, !isFocusCover(source) else { return 0 }
+        let credit: TimeInterval
+        if let schedule = source.schedule {
+            guard let round = ordinaryRound, let quietSince else { return 0 }
+            credit = eligibleQuietTime(since: quietSince, until: date, round: round, schedule: schedule)
+        } else {
+            credit = context.idleDuration
+        }
+        return credit >= Self.minimumIdleCredit ? credit : 0
     }
 
     private func advanceScheduledBreak(for schedule: Schedule) {
@@ -1083,6 +1221,11 @@ public final class BreakCoordinator {
             level: effectiveLevel, scheduleId: schedule?.id, flexibleProgress: flexibleProgress
         )
         let canPostpone = canPostpone && !(schedule == nil && pomodoroBreakPostponed)
+        if let schedule {
+            let earliest = startedAt.addingTimeInterval(-Self.fullscreenLookback)
+            let start = restObservation.map { min(startedAt, max(earliest, $0.quietSince)) } ?? startedAt
+            restPresentation = RestPresentation(start: start, shownAt: startedAt, scheduleID: schedule.id)
+        }
         currentBreak = breakEvent
         currentSource = source
         activeBreakCanPostpone = canPostpone
@@ -1127,7 +1270,8 @@ public final class BreakCoordinator {
 
     private func breakDuration(for source: BreakSource) -> TimeInterval {
         switch source {
-        case .schedule(let schedule, _, _): currentBreakDuration(for: schedule)
+        case .schedule(let schedule, _, _):
+            ordinaryRound.flatMap { $0.scheduleID == schedule.id ? $0.target : nil } ?? currentBreakDuration(for: schedule)
         case .external(let request): BreakSafety.breakDuration(request.duration)
         }
     }
@@ -1147,62 +1291,71 @@ public final class BreakCoordinator {
         return nil
     }
 
-    private func shouldSkipAfterDeferral(reason: DeferralReason) -> Bool {
-        reason == .screenSharing && preferences.screenSharingPostDeferral == .skipBreak
-    }
-
     private func shouldReduce(context: DetectionContext) -> DisciplineLevel? {
         if context.cameraActive && preferences.cameraDetection == .reduceToGentle { return .gentle }
         if context.microphoneActive && preferences.microphoneDetection == .reduceToGentle { return .gentle }
         return nil
     }
 
-    private func completeBreak(event: BreakEvent, source: BreakSource) {
+    private func completeBreak(event: BreakEvent, source: BreakSource, now: Date,
+                               ending: RestInterval.Evidence, waitsForInput: Bool) {
         if isFocusCover(source) {
             endFocusCover(.breakCompleted(event), playCue: true)
             return
         }
         if let schedule = source.schedule {
-            escalationTiers[schedule.id] = 0
-            if var tracker = repetitionTrackers[schedule.id] {
-                tracker.recordBreak()
-                repetitionTrackers[schedule.id] = tracker
-            }
+            recordScheduleCompletion(schedule)
         }
+        let watchesTail = waitsForInput && ending == .unknown && restObservation != nil
+        let interval = finishRestPresentation(at: now, evidence: ending,
+                                              outcome: .completed, keepForTail: watchesTail)
         locker.dismissOverlay()
         eventContinuation.yield(.breakCompleted(event))
         if preferences.soundAfterBreak { eventContinuation.yield(.breakCue(.ended)) }
-        countCompletedBreak()
+        countCompletedBreak(now: now, pomodoroDuration: configuredPomodoroRestDuration)
         currentBreak = nil
         currentSource = nil
-        afterBreak(source)
+        if waitsForInput, let round = ordinaryRound {
+            beginWaitingForRestReturn(round, completedAt: now, pendingInterval: watchesTail ? interval : nil)
+        } else {
+            afterBreak(source, now: now)
+        }
     }
 
-    private func countSkippedBreak() {
-        updateStatistics {
+    private func countSkippedBreak(now: Date = Date()) {
+        updateStatistics(now: now) {
             $0.breaksSkipped += 1
             $0.currentStreak = 0
         }
     }
 
     /// The one place a completed break is counted: Done, idle credit and time away all end here.
-    private func countCompletedBreak() {
-        updateStatistics {
+    private func countCompletedBreak(now: Date = Date(), pomodoroDuration: TimeInterval? = nil) {
+        updateStatistics(now: now) {
             $0.breaksCompleted += 1
             $0.currentStreak += 1
+            if let pomodoroDuration {
+                $0.pomodoroBreakSeconds = ($0.pomodoroBreakSeconds ?? 0) + pomodoroDuration
+            }
         }
     }
 
-    /// What follows a covered phase that ended: a session moves to its next phase, otherwise the
-    /// schedules arm their next break.
-    private func afterBreak(_ source: BreakSource?, searchFrom: Date? = nil) {
+    private func recordScheduleCompletion(_ schedule: Schedule) {
+        escalationTiers[schedule.id] = 0
+        if var tracker = repetitionTrackers[schedule.id] {
+            tracker.recordBreak()
+            repetitionTrackers[schedule.id] = tracker
+        }
+    }
+
+    private func afterBreak(_ source: BreakSource?, now: Date = Date(), searchFrom: Date? = nil) {
         if source?.schedule == nil, pomodoro?.isCovered == true {
             advancePomodoro()
         } else {
             let fromPreviousMode = source?.schedule.map {
                 ($0.id == FlexibleWorkSettings.scheduleID) != usesFlexibleWork
             } ?? false
-            scheduleNextBreak(searchFrom: fromPreviousMode ? nil : searchFrom)
+            scheduleNextBreak(now: now, searchFrom: fromPreviousMode ? nil : searchFrom)
         }
     }
 
@@ -1214,7 +1367,7 @@ public final class BreakCoordinator {
     /// break, so the day's record gets them. Called before `pomodoro` moves on.
     private func recordPomodoroTally(_ tally: PomodoroTally, now: Date = Date()) {
         let focusRan = pomodoro?.focusElapsed(at: now) ?? 0
-        updateStatistics { stats in
+        updateStatistics(now: now) { stats in
             var tallies = stats.pomodoroTallies ?? PomodoroTallies()
             switch tally {
             case .focusEnded:
@@ -1296,7 +1449,7 @@ public final class BreakCoordinator {
             eventContinuation.yield(.breakCompleted(BreakEvent(
                 scheduledAt: Date(), duration: session.duration(of: session.phase), level: pomodoroLevel, scheduleId: nil
             )))
-            countCompletedBreak()
+            countCompletedBreak(pomodoroDuration: session.duration(of: session.phase))
             advancePomodoro()
             return
         }
@@ -1327,7 +1480,7 @@ public final class BreakCoordinator {
     private func catchUpPomodoro(awayFrom: Date, to now: Date) {
         // A session does not outlive its day (S84): away past midnight ends it as a relaunch does.
         if let stale = pomodoro, !Calendar.current.isDate(awayFrom, inSameDayAs: now) {
-            dropPomodoro(stale)
+            dropPomodoro(stale, now: now)
             return
         }
         guard let session = pomodoro?.bounded(now: now) else {
@@ -1361,13 +1514,13 @@ public final class BreakCoordinator {
                 eventContinuation.yield(.breakCompleted(BreakEvent(
                     scheduledAt: now, duration: session.duration(of: credited), level: pomodoroLevel, scheduleId: nil
                 )))
-                countCompletedBreak()
+                countCompletedBreak(now: now, pomodoroDuration: session.duration(of: credited))
             }
             if let next {
                 pomodoro = next
                 enterPomodoroPhase()
             } else {
-                endPomodoro(.finished)
+                endPomodoro(.finished, now: now)
             }
         case .openBreak(let remaining, let next):
             recordPomodoroTally(.focusEnded, now: now)
@@ -1394,7 +1547,7 @@ public final class BreakCoordinator {
     }
 
     /// Ends a session the app records as abandoned on its own day; nothing is tallied today.
-    private func dropPomodoro(_ session: PomodoroSession) {
+    private func dropPomodoro(_ session: PomodoroSession, now: Date) {
         breakTimer?.cancel()
         breakTimer = nil
         clearPendingBreak()
@@ -1403,7 +1556,8 @@ public final class BreakCoordinator {
         pomodoroBreakPostponed = false
         eventContinuation.yield(.pomodoroDropped(session))
         emitPomodoro()
-        rearm()
+        beginRestObservation(at: now)
+        rearm(now: now)
     }
 
     /// A schedule break postponed before a session is replaced by the session's breaks.
@@ -1413,11 +1567,262 @@ public final class BreakCoordinator {
     }
 
     /// The schedules start a fresh interval from here, as after a wake (S88).
-    private func endPomodoro(_ tally: PomodoroTally) {
-        recordPomodoroTally(tally)
+    private func endPomodoro(_ tally: PomodoroTally, now: Date = Date()) {
+        recordPomodoroTally(tally, now: now)
         pomodoro = nil
         pomodoroBreakPostponed = false
         emitPomodoro()
-        rearm()
+        beginRestObservation(at: now)
+        rearm(now: now)
+    }
+}
+
+extension BreakCoordinator {
+    public func observeRestInput(_ event: RestInputEvent) {
+        restObserverConfigured = true
+        switch event {
+        case .available(let at):
+            guard !inputMonitoringAvailable else { return }
+            inputMonitoringAvailable = true
+            beginRestObservation(at: at)
+        case .unavailable(let at):
+            inputMonitoringAvailable = false
+            interruptRestObservation(at: at)
+        case .candidate(let at, let expiresAt):
+            guard let observation = restObservation, at >= observation.quietSince,
+                  observation.candidate.map({ at < $0.at }) ?? true else { return }
+            restObservation?.candidate = RestReturnCandidate(at: at, expiresAt: expiresAt)
+        case .rejected(let at):
+            if restObservation?.candidate?.at == at { restObservation?.candidate = nil }
+        case .returned(let at):
+            observeRestReturn(earliest: at, latest: at)
+        case .estimatedReturn(let earliest, let latest):
+            observeRestReturn(earliest: earliest, latest: latest)
+        }
+    }
+
+    private func beginRestObservation(at date: Date) {
+        guard inputMonitoringAvailable, !isSuspended, pomodoro == nil else { return }
+        restObservation = RestObservation(quietSince: date)
+    }
+
+    private func interruptRestObservation(at date: Date) {
+        if waitingForRestReturn != nil {
+            closePendingRestInterval()
+        } else if let delayed = returnAfterDue, delayed.at <= date {
+            recordQuietInterval(delayed.observation, until: delayed.at, evidence: .inputEstimate, owner: ordinaryRound)
+        } else if restPresentation == nil, let observation = restObservation {
+            recordQuietInterval(observation, until: min(date, observation.candidate?.at ?? date), evidence: .interruption)
+        }
+        restObservation = nil
+        returnAfterDue = nil
+    }
+
+    private func waitForRestInput(at boundary: Date) async {
+        guard restObserverConfigured else { return }
+        let grace = boundary.addingTimeInterval(RestInputMonitor.maximumDeliveryDelay).timeIntervalSinceNow
+        if grace > 0 { try? await Task.sleep(for: .seconds(grace)) }
+        guard !Task.isCancelled else { return }
+        onRestInputBoundary?()
+        while !Task.isCancelled,
+              let candidate = restObservation?.candidate, candidate.at <= boundary {
+            let remaining = candidate.expiresAt.timeIntervalSinceNow
+            guard remaining > 0 else { return }
+            try? await Task.sleep(for: .seconds(remaining))
+            guard !Task.isCancelled else { return }
+            onRestInputBoundary?()
+        }
+    }
+
+    private func suspendForPomodoro(at date: Date) {
+        interruptRestObservation(at: date)
+        if waitingForRestReturn != nil {
+            waitingForRestReturn = nil
+            onEnforcementStateChanged?()
+        }
+    }
+
+    private func observeRestReturn(earliest: Date, latest: Date) {
+        guard let observation = restObservation, earliest >= observation.quietSince,
+              latest >= earliest, !isSuspended, pomodoro == nil else { return }
+        if let pending = observation.candidate, pending.at > earliest { return }
+        if let wait = waitingForRestReturn {
+            guard earliest >= wait.completedAt else { return }
+            beginRestObservation(at: latest)
+            closePendingRestInterval(confirmedAt: latest)
+            waitingForRestReturn = nil
+            if !isPaused, let schedule = activeSchedules.first(where: { $0.id == wait.scheduleID }),
+               schedule.isEnabled, isWithinWorkWindow(schedule, at: latest) {
+                flexibleWorkStarted = usesFlexibleWork
+            }
+            scheduleAfterRestReturn(at: latest)
+            onEnforcementStateChanged?()
+            return
+        }
+        if currentBreak != nil {
+            beginRestObservation(at: latest)
+            return
+        }
+        defer { beginRestObservation(at: latest) }
+        let roundAndSchedule = restLogOwner(at: earliest)
+        if let (round, _) = roundAndSchedule, pendingBreakScheduleID != nil,
+           !isDeferringBreak, !isStartingBreakEarly, earliest > round.dueAt {
+            if returnAfterDue == nil, observation.quietSince <= round.dueAt {
+                returnAfterDue = (round.id, observation, latest)
+            }
+            return
+        }
+        if let (round, schedule) = roundAndSchedule, pendingBreakScheduleID != nil,
+           !isDeferringBreak, !isStartingBreakEarly, earliest >= round.workStartedAt,
+           preferences.idleDetectionEnabled, canSettle(round, schedule: schedule, at: earliest),
+           eligibleQuietTime(since: observation.quietSince, until: earliest, round: round, schedule: schedule)
+             >= max(round.target, Self.minimumIdleCredit) {
+            settleIdleRound(round, schedule: schedule, at: latest, returnAt: latest, observation: observation)
+        } else {
+            recordQuietInterval(observation, until: latest, evidence: .inputEstimate)
+        }
+    }
+
+    private func restLogOwner(at date: Date) -> (ScheduledRestRound, Schedule)? {
+        guard !isSuspended, !isPaused, pomodoro == nil, let round = ordinaryRound,
+              pendingBreakScheduleID == round.scheduleID || postponedSchedule?.schedule.id == round.scheduleID,
+              date >= round.workStartedAt,
+              let schedule = activeSchedules.first(where: { $0.id == round.scheduleID && $0.isEnabled }),
+              isWithinWorkWindow(schedule, at: date) else { return nil }
+        return (round, schedule)
+    }
+
+    private func recordQuietInterval(_ observation: RestObservation, until end: Date,
+                                     evidence: RestInterval.Evidence, outcome: RestInterval.Outcome? = nil,
+                                     owner: ScheduledRestRound? = nil) {
+        let round = owner ?? restLogOwner(at: end)?.0
+        guard end.timeIntervalSince(observation.quietSince) >= (round?.target ?? Self.unownedRestThreshold) else { return }
+        onRestInterval?(RestInterval(id: observation.id, scheduleID: round?.scheduleID,
+            start: observation.quietSince, end: end, startEvidence: .inputEstimate,
+            endEvidence: evidence, outcome: outcome))
+    }
+
+    private func recordExplicitRestInput(at date: Date, outcome: RestInterval.Outcome? = nil) {
+        if let observation = restObservation {
+            recordQuietInterval(observation, until: date, evidence: .explicitAction, outcome: outcome)
+        }
+        beginRestObservation(at: date)
+    }
+
+    private func canSettle(_ round: ScheduledRestRound, schedule: Schedule, at date: Date) -> Bool {
+        guard schedule.isEnabled, isWithinWorkWindow(schedule, at: date) else { return false }
+        if Calendar.current.isDate(date, inSameDayAs: statistics.date) { return !isCapReached(schedule) }
+        if priorDayRound?.id == round.id { return priorDayRound?.capAvailable == true }
+        return !isCapReached(schedule)
+    }
+
+    private func eligibleQuietTime(since start: Date, until end: Date,
+                                   round: ScheduledRestRound, schedule: Schedule) -> TimeInterval {
+        guard isWithinWorkWindow(schedule, at: end) else { return 0 }
+        let windowStart = windowStart(for: schedule, at: end) ?? round.workStartedAt
+        return max(0, end.timeIntervalSince(max(start, round.workStartedAt, windowStart)))
+    }
+
+    private func windowStart(for schedule: Schedule, at date: Date) -> Date? {
+        let calendar = Calendar.current
+        let hour = calendar.component(.hour, from: date)
+        let minute = calendar.component(.minute, from: date)
+        return schedule.windows.compactMap { window -> Date? in
+            guard window.contains(hour: hour, minute: minute) else { return nil }
+            let startsPreviousDay = hour * 60 + minute < window.startHour * 60 + window.startMinute
+            let day = startsPreviousDay ? calendar.date(byAdding: .day, value: -1, to: date) ?? date : date
+            return calendar.date(bySettingHour: window.startHour, minute: window.startMinute, second: 0, of: day)
+        }.min()
+    }
+
+    private func settleIdleRound(_ round: ScheduledRestRound, schedule: Schedule, at date: Date, returnAt: Date?,
+                                 observation: RestObservation?) {
+        breakTimer?.cancel()
+        breakTimer = nil
+        clearPendingBreak()
+        if date > statistics.date { rolloverIfNeeded(now: date) }
+        let event = BreakEvent(scheduledAt: date, duration: round.target, level: schedule.disciplineLevel,
+                               scheduleId: schedule.id)
+        let isCurrentDay = Calendar.current.isDate(date, inSameDayAs: statistics.date)
+        if isCurrentDay {
+            advanceScheduledBreak(for: schedule)
+            recordScheduleCompletion(schedule)
+            countCompletedBreak(now: date)
+        } else {
+            onPriorDayCompletion?(round.id, date)
+        }
+        eventContinuation.yield(.breakCompleted(event))
+        let interval = observation.map {
+            RestInterval(id: $0.id, scheduleID: schedule.id, start: $0.quietSince, end: returnAt ?? date,
+                         startEvidence: .inputEstimate, endEvidence: returnAt == nil ? .unknown : .inputEstimate,
+                         outcome: .completed)
+        }
+        if let returnAt {
+            if let interval { onRestInterval?(interval) }
+            flexibleWorkStarted = usesFlexibleWork
+            scheduleAfterRestReturn(at: returnAt)
+            onEnforcementStateChanged?()
+        } else {
+            beginWaitingForRestReturn(round, completedAt: date, pendingInterval: interval)
+        }
+    }
+
+    private func scheduleAfterRestReturn(at date: Date) {
+        scheduleNextBreak(now: max(statistics.date, date), searchFrom: date, keepMinimumLead: false)
+    }
+
+    @discardableResult
+    private func finishRestPresentation(at end: Date, evidence: RestInterval.Evidence, outcome: RestInterval.Outcome?,
+                                        keepForTail: Bool = false) -> RestInterval? {
+        guard let presentation = restPresentation else { return nil }
+        restPresentation = nil
+        if evidence == .explicitAction || outcome == .completed {
+            beginRestObservation(at: end)
+        }
+        guard end >= presentation.shownAt else { return nil }
+        let hasRest = outcome == .completed || end.timeIntervalSince(presentation.shownAt) >= Self.briefFullscreen
+            || end.timeIntervalSince(presentation.start) >= (ordinaryRound?.target ?? Self.unownedRestThreshold)
+        let interval = presentation.interval(endingAt: end, evidence: evidence, outcome: outcome,
+                                             isReminderOnly: !hasRest)
+        if !keepForTail { onRestInterval?(interval) }
+        return interval
+    }
+
+    private func beginWaitingForRestReturn(_ round: ScheduledRestRound, completedAt: Date, pendingInterval: RestInterval?) {
+        let tailDeadline = pendingInterval?.observedUntil?.addingTimeInterval(Self.fullscreenTail)
+        waitingForRestReturn = RestReturnWait(roundID: round.id, scheduleID: round.scheduleID,
+                                              completedAt: completedAt, pendingInterval: pendingInterval,
+                                              tailDeadline: tailDeadline)
+        restTailTimer?.cancel()
+        if let tailDeadline {
+            restTailTimer = Task {
+                let delay = tailDeadline.timeIntervalSinceNow
+                if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+                guard !Task.isCancelled else { return }
+                await waitForRestInput(at: tailDeadline)
+                guard !Task.isCancelled else { return }
+                closePendingRestInterval()
+            }
+        }
+        ordinaryRound = nil
+        eventContinuation.yield(.scheduleIdle)
+        onEnforcementStateChanged?()
+    }
+
+    private func closePendingRestInterval(confirmedAt: Date? = nil) {
+        guard let wait = waitingForRestReturn, let interval = wait.pendingInterval else { return }
+        waitingForRestReturn?.pendingInterval = nil
+        restTailTimer?.cancel()
+        restTailTimer = nil
+        let confirmedEnd = confirmedAt.flatMap { at in
+            at >= interval.end && (wait.tailDeadline.map { at <= $0 } ?? true) ? at : nil
+        }
+        let result = RestInterval(id: interval.id, scheduleID: interval.scheduleID, start: interval.start,
+                                  end: confirmedEnd ?? interval.end, startEvidence: interval.startEvidence,
+                                  endEvidence: confirmedEnd == nil ? interval.endEvidence : .inputEstimate,
+                                  observedFrom: interval.observedFrom, observedUntil: interval.observedUntil,
+                                  outcome: interval.outcome)
+        if result.start < result.end { onRestInterval?(result) }
+        onEnforcementStateChanged?()
     }
 }

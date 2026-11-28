@@ -7,6 +7,7 @@ struct StatisticsView: View {
     @State private var selectedPeriod: StatsPeriod = .month
     @State private var cachedHeatmap: HeatmapData?
     @State private var cachedStats: AggregateStats = .empty
+    @State private var cachedIntervals: [RestInterval] = []
 
     var body: some View {
         SettingsPageLayout(title: Text("Statistics"), accessory: { periodPicker }) {
@@ -32,6 +33,7 @@ struct StatisticsView: View {
                 }
             }
             .animation(.easeInOut(duration: 0.25), value: selectedPeriod)
+            RestHistoryView(intervals: cachedIntervals)
         }
         .onAppear { rebuildCache() }
         .onChange(of: coordinator.breakHistory.revision) { _ in rebuildCache() }
@@ -64,6 +66,7 @@ struct StatisticsView: View {
             cachedHeatmap = HeatmapData(history: coordinator.breakHistory, referenceDate: now, locale: locale)
         }
         cachedStats = coordinator.breakHistory.aggregateStats(for: selectedPeriod, referenceDate: now)
+        cachedIntervals = coordinator.breakHistory.restIntervals(for: selectedPeriod, referenceDate: now)
     }
 
     private var periodPicker: some View {
@@ -79,14 +82,48 @@ struct StatisticsView: View {
 
     private var metricsGrid: some View {
         let s = cachedStats
-        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3), spacing: 12) {
-            StatCard(icon: "checkmark.circle", label: "Completed", value: "\(s.totalCompleted)", color: .green)
-            StatCard(icon: "forward.end", label: "Skipped", value: "\(s.totalSkipped)", color: .orange)
-            StatCard(icon: "chart.bar", label: "Completion", value: "\(Int(s.completionRate * 100))%", color: .blue)
-            StatCard(icon: "flame", label: "Streak", value: "\(s.currentStreak)d", color: .red)
-            StatCard(icon: "trophy", label: "Best Streak", value: "\(s.bestStreak)d", color: .purple)
-            StatCard(icon: "clock", label: "Break Time", value: formattedTime(s.totalBreakTime), color: .cyan)
+        return VStack(spacing: 8) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3), spacing: 12) {
+                StatCard(icon: "checkmark.circle", label: "Completed", value: "\(s.totalCompleted)", color: .green)
+                StatCard(icon: "forward.end", label: "Skipped", value: "\(s.totalSkipped)", color: .orange)
+                StatCard(icon: "chart.bar", label: "Completion", value: "\(Int(s.completionRate * 100))%", color: .blue)
+                StatCard(icon: "flame", label: "Streak", value: "\(s.currentStreak)d", color: .red)
+                StatCard(icon: "trophy", label: "Best Streak", value: "\(s.bestStreak)d", color: .purple)
+                StatCard(icon: "clock", label: "Recorded rest time", value: Self.restTime(s.recordedBreakTime, locale: locale), color: .cyan)
+            }
+            if s.legacyEstimatedBreakTime > 0 || s.pomodoroEstimatedBreakTime > 0 {
+                VStack(spacing: 6) {
+                    if s.legacyEstimatedBreakTime > 0 {
+                        estimateRow("Historical estimate", seconds: s.legacyEstimatedBreakTime)
+                    }
+                    if s.pomodoroEstimatedBreakTime > 0 {
+                        estimateRow("Pomodoro break estimate", seconds: s.pomodoroEstimatedBreakTime)
+                    }
+                }
+                .padding(12)
+                .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 8))
+            }
         }
+    }
+
+    private func estimateRow(_ label: LocalizedStringKey, seconds: TimeInterval) -> some View {
+        HStack {
+            Text(label).foregroundStyle(.secondary)
+            Spacer()
+            Text(Self.restTime(seconds, locale: locale)).monospacedDigit()
+        }
+        .font(.caption)
+    }
+
+    static func restTime(_ seconds: TimeInterval, locale: Locale) -> String {
+        var calendar = Calendar.current
+        calendar.locale = locale
+        let formatter = DateComponentsFormatter()
+        formatter.calendar = calendar
+        formatter.allowedUnits = [.hour, .minute, .second]
+        formatter.unitsStyle = .abbreviated
+        formatter.zeroFormattingBehavior = .dropAll
+        return formatter.string(from: seconds.rounded(.down)) ?? "0"
     }
 
     private func formattedTime(_ seconds: TimeInterval) -> String {

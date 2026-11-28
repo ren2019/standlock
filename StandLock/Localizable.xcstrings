@@ -3666,6 +3666,22 @@
         }
       }
     },
+    "Boundary unknown" : {
+      "localizations" : {
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sınır bilinmiyor"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "边界未知"
+          }
+        }
+      }
+    },
     "Box Breathing" : {
       "comment" : "Exercise title",
       "extractionState" : "manual",
@@ -4262,6 +4278,22 @@
         }
       }
     },
+    "Confirmed by action" : {
+      "localizations" : {
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "İşlemle doğrulandı"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "由操作确认"
+          }
+        }
+      }
+    },
     "Consecutive skip detected" : {
       "comment" : "Break splash",
       "extractionState" : "manual",
@@ -4610,6 +4642,38 @@
         }
       }
     },
+    "Edit" : {
+      "localizations" : {
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Düzenle"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "编辑"
+          }
+        }
+      }
+    },
+    "Edit rest interval" : {
+      "localizations" : {
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mola aralığını düzenle"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "编辑休息区间"
+          }
+        }
+      }
+    },
     "Emergency" : {
       "localizations" : {
         "tr" : {
@@ -4622,6 +4686,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "紧急"
+          }
+        }
+      }
+    },
+    "Emergency exit" : {
+      "localizations" : {
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Acil çıkış"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "紧急退出"
           }
         }
       }
@@ -4654,6 +4734,38 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "结束"
+          }
+        }
+      }
+    },
+    "End must follow start and cannot be in the future." : {
+      "localizations" : {
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bitiş, başlangıçtan sonra olmalı ve gelecekte olamaz."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "结束时间必须晚于开始时间，且不能是未来的时间。"
+          }
+        }
+      }
+    },
+    "Estimated from input" : {
+      "localizations" : {
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Giriş etkinliğinden tahmin edildi"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "根据键鼠操作推估"
           }
         }
       }
@@ -4722,6 +4834,38 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "每天"
+          }
+        }
+      }
+    },
+    "Exclude from totals" : {
+      "localizations" : {
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Toplamlara dahil etme"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不计入统计"
+          }
+        }
+      }
+    },
+    "Excluded from totals" : {
+      "localizations" : {
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Toplamlara dahil değil"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未计入统计"
           }
         }
       }
@@ -5074,6 +5218,22 @@
         }
       }
     },
+    "Fullscreen observed" : {
+      "localizations" : {
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tam ekran gözlemi"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "观测到的全屏"
+          }
+        }
+      }
+    },
     "General" : {
       "localizations" : {
         "tr" : {
@@ -5298,6 +5458,38 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "髋部绕环"
+          }
+        }
+      }
+    },
+    "Historical estimate" : {
+      "localizations" : {
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Geçmiş süre tahmini"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "历史估算时长"
+          }
+        }
+      }
+    },
+    "History entry" : {
+      "localizations" : {
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Geçmiş kaydı"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "历史记录"
           }
         }
       }
@@ -5941,6 +6133,22 @@
         }
       }
     },
+    "Manually corrected" : {
+      "localizations" : {
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Elle düzeltildi"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已手动修正"
+          }
+        }
+      }
+    },
     "Maximum breaks per day" : {
       "localizations" : {
         "tr" : {
@@ -6301,6 +6509,22 @@
         }
       }
     },
+    "No recorded rest intervals." : {
+      "localizations" : {
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kaydedilmiş mola aralığı yok."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂无已记录的休息区间。"
+          }
+        }
+      }
+    },
     "No Schedules" : {
       "localizations" : {
         "tr" : {
@@ -6363,6 +6587,38 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "还没完呢。"
+          }
+        }
+      }
+    },
+    "Observation interrupted" : {
+      "localizations" : {
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gözlem kesintiye uğradı"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "观测中断"
+          }
+        }
+      }
+    },
+    "Observed fullscreen" : {
+      "localizations" : {
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gözlemlenen tam ekran süresi"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全屏观测时段"
           }
         }
       }
@@ -6499,6 +6755,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "打开“系统设置”"
+          }
+        }
+      }
+    },
+    "Original evidence" : {
+      "localizations" : {
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Özgün kanıt"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "原始依据"
           }
         }
       }
@@ -6671,6 +6943,22 @@
         }
       }
     },
+    "Pomodoro break estimate" : {
+      "localizations" : {
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pomodoro mola süresi tahmini"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "番茄钟休息估算"
+          }
+        }
+      }
+    },
     "Postpone" : {
       "localizations" : {
         "tr" : {
@@ -6683,6 +6971,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "推迟"
+          }
+        }
+      }
+    },
+    "Postponed" : {
+      "localizations" : {
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ertelendi"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已推迟"
           }
         }
       }
@@ -6825,6 +7129,22 @@
         }
       }
     },
+    "Recorded rest time" : {
+      "localizations" : {
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kaydedilen mola süresi"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已记录休息时长"
+          }
+        }
+      }
+    },
     "Reduce to Gentle" : {
       "localizations" : {
         "tr" : {
@@ -6859,6 +7179,22 @@
         }
       }
     },
+    "Reminder only" : {
+      "localizations" : {
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yalnızca hatırlatma"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅记录提醒"
+          }
+        }
+      }
+    },
     "Repetition Cycle" : {
       "localizations" : {
         "tr" : {
@@ -6871,6 +7207,38 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "重复循环"
+          }
+        }
+      }
+    },
+    "Rest duration unknown" : {
+      "localizations" : {
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mola süresi bilinmiyor"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "休息时长未知"
+          }
+        }
+      }
+    },
+    "Rest History" : {
+      "localizations" : {
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mola Geçmişi"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "休息历史"
           }
         }
       }
@@ -7087,6 +7455,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "屏幕数小时，休息零次"
+          }
+        }
+      }
+    },
+    "Set rest times" : {
+      "localizations" : {
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mola saatlerini belirle"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设置休息起止"
           }
         }
       }
@@ -8437,6 +8821,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "有可用更新"
+          }
+        }
+      }
+    },
+    "Use original evidence" : {
+      "localizations" : {
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Özgün kanıtı kullan"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用原始依据"
           }
         }
       }

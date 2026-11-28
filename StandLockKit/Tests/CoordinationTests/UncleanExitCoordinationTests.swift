@@ -18,7 +18,8 @@ private func makeGuarded(
     scheduler: MockScheduler = MockScheduler(),
     detector: MockDetector = MockDetector(),
     state: EnforcementState = EnforcementState(),
-    launchGuard: LaunchGuard? = nil
+    launchGuard: LaunchGuard? = nil,
+    now: Date = Date()
 ) -> (BreakCoordinator, MockLocker, MarkerLog) {
     let locker = MockLocker()
     let coordinator = BreakCoordinator(
@@ -26,7 +27,7 @@ private func makeGuarded(
     )
     let marker = MarkerLog()
     coordinator.onBreakOnScreenChanged = { marker.record($0) }
-    coordinator.start(with: schedules, preferences: preferences, restoring: state, launchGuard: launchGuard)
+    coordinator.start(with: schedules, preferences: preferences, restoring: state, launchGuard: launchGuard, now: now)
     return (coordinator, locker, marker)
 }
 
@@ -83,12 +84,13 @@ struct BreakOnScreenMarkerTests {
 
     @Test
     func idleCreditAndDeferralNeverSetIt() async {
-        let detector = MockDetector()
-        detector.contextToReturn = DetectionContext(idleDuration: 3600)
+        let scheduler = dueNow()
+        let due = scheduler.nextBreakTimeToReturn ?? Date()
         let (idle, idleLocker, idleMarker) = makeGuarded(
             schedules: [makeSchedule()],
-            preferences: AppPreferences(idleDetectionEnabled: true), scheduler: dueNow(), detector: detector
+            preferences: AppPreferences(idleDetectionEnabled: true), scheduler: scheduler, now: due - 60
         )
+        idle.observeRestInput(.available(at: due - 60))
         defer { idle.stop() }
         let camera = MockDetector()
         camera.contextToReturn = DetectionContext(cameraActive: true)
@@ -98,7 +100,7 @@ struct BreakOnScreenMarkerTests {
             scheduler: dueNow(), detector: camera
         )
         defer { deferring.stop() }
-        try? await Task.sleep(for: .milliseconds(200))
+        #expect(await waitUntil { idle.currentStatistics.breaksCompleted == 1 })
         #expect(!idleLocker.showOverlayCalled && !deferLocker.showOverlayCalled)
         #expect(idleMarker.calls.isEmpty)
         #expect(deferMarker.calls.isEmpty)
