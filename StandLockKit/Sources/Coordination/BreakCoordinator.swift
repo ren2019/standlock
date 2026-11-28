@@ -346,6 +346,10 @@ public final class BreakCoordinator {
 
     /// Ignored while a Pomodoro session runs: stop the session instead.
     public func pause(for duration: TimeInterval, now: Date = Date()) {
+        guard pomodoro == nil else { return }
+        if currentBreak == nil, waitingForRestReturn == nil {
+            recordExplicitRestInput(at: now)
+        }
         pause(until: now.addingTimeInterval(duration), now: now)
     }
 

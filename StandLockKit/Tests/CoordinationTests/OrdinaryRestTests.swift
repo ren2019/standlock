@@ -68,6 +68,28 @@ struct OrdinaryRestTests {
         #expect(log.records.first?.endEvidence == .explicitAction)
     }
 
+    @Test
+    func pausingOnReturnKeepsTheOriginalLogThresholdWithoutCompletingTheRound() throws {
+        let start = Date()
+        let (coordinator, _, _, log) = coordinatorWithInterval()
+        defer { coordinator.stop() }
+        coordinator.start(with: [makeSchedule(breakInterval: 2400, breakDuration: 120)],
+                          preferences: AppPreferences(idleDetectionEnabled: true), now: start)
+        coordinator.observeRestInput(.available(at: start))
+
+        let pausedAt = start + 180
+        coordinator.observeRestInput(.candidate(at: pausedAt, expiresAt: pausedAt + 0.35))
+        coordinator.pause(for: 1800, now: pausedAt)
+        coordinator.observeRestInput(.returned(at: pausedAt))
+
+        let interval = try #require(log.records.first)
+        #expect(log.records.count == 1)
+        #expect(interval.recordedRange?.duration == 180)
+        #expect(interval.outcome == nil)
+        #expect(coordinator.currentStatistics.totalBreaks == 0)
+        #expect(coordinator.pendingBreakTarget == nil)
+    }
+
     @Test(arguments: [false, true], [0.0, -0.01])
     func anUnresolvedCandidateWinsEvenWhenTheTimerFiresFirst(timerFirst: Bool, offset: TimeInterval) async throws {
         let (coordinator, _, locker, log) = coordinatorWithInterval()
