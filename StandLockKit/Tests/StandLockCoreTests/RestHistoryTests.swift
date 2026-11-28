@@ -19,9 +19,9 @@ struct RestHistoryTests {
         var history = try JSONDecoder().decode(BreakHistory.self, from: Data(oldHistory.utf8))
         let stats = try JSONDecoder().decode(BreakStatistics.self, from: Data(oldStatistics.utf8))
 
-        let didMigrate = history.enableIntervalTiming(at: cutoff, legacyStatistics: stats,
-                                                      hasActiveSchedule: true, averageBreakDuration: 300)
-        #expect(didMigrate)
+        let restored = history.restoreAtLaunch(at: cutoff, savedStatistics: stats,
+                                               hasActiveSchedule: true, averageBreakDuration: 300)
+        #expect(history.intervalTimingBeganAt == cutoff)
 
         let migrated = history.aggregateStats(for: .today, referenceDate: oldDay)
         #expect(migrated.totalCompleted == 2)
@@ -29,9 +29,6 @@ struct RestHistoryTests {
         #expect(migrated.totalEscaped == 1)
         #expect(migrated.legacyEstimatedBreakTime == 600)
         #expect(history.record(for: "2026-06-01")?.breaksDeferred == 2)
-        var live = stats
-        live.resetDailyIfNeeded(currentDate: cutoff)
-        let restored = history.restoringLiveCounters(live)
         if upgradeDay == "2026-06-02" {
             #expect(restored.totalBreaks == 0)
             #expect(history.aggregateStats(for: .today, referenceDate: cutoff).totalBreakTime == 0)
@@ -41,9 +38,9 @@ struct RestHistoryTests {
         }
 
         history = try JSONDecoder().decode(BreakHistory.self, from: JSONEncoder().encode(history))
-        let repeatedMigration = history.enableIntervalTiming(at: cutoff.addingTimeInterval(3600), legacyStatistics: stats,
-                                                             hasActiveSchedule: true, averageBreakDuration: 600)
-        #expect(!repeatedMigration)
+        let restoredAgain = history.restoreAtLaunch(at: cutoff.addingTimeInterval(3600), savedStatistics: restored,
+                                                    hasActiveSchedule: true, averageBreakDuration: 600)
+        #expect(restoredAgain.totalBreaks == restored.totalBreaks)
         #expect(history.intervalTimingBeganAt == cutoff)
         #expect(history.aggregateStats(for: .today, referenceDate: oldDay) == migrated)
     }
@@ -93,6 +90,16 @@ struct RestHistoryTests {
         #expect(history.restIntervals(for: .today, referenceDate: sunday).count == 1)
         #expect(history.restIntervals(for: .today, referenceDate: monday).count == 2)
         #expect(history.aggregateStats(for: .today, referenceDate: monday).totalCompleted == 0)
+    }
+
+    @Test func rejectsCorrectionsThatEndInTheFuture() {
+        let now = Date()
+        let interval = quiet(start: now - 600, seconds: 300)
+        var history = BreakHistory()
+        history.recordInterval(interval)
+        let corrected = history.correctInterval(id: interval.id, with: .bounds(start: now - 300, end: now + 60))
+        #expect(!corrected)
+        #expect(history.restIntervals(for: .today, referenceDate: now - 600).first?.correction == nil)
     }
 
     @Test func correctionKeepsObservedBoundsAndOutcomeAfterReplayAndRelaunch() throws {

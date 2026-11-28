@@ -1,0 +1,64 @@
+import CoreGraphics
+import Foundation
+import Testing
+@testable import Detection
+
+struct HIDRestInputTests {
+    private let start = Date(timeIntervalSinceReferenceDate: 10_000)
+
+    @Test(arguments: [299.99, 300.0, 300.01])
+    func preservesFirstInputAcrossMultipleSampledTypes(seconds: TimeInterval) {
+        let first = start + seconds
+        let later = start + 300.25
+        let polledAt = first - 0.05
+        var hid = HIDRestInput()
+        var recognition = RestInputRecognition()
+        _ = hid.consume([
+            .mouseMoved: sample(at: polledAt, count: UInt32.max, input: start...start),
+            .keyDown: sample(at: polledAt, count: 10, input: start...start),
+        ])
+
+        let changes = hid.consume([
+            .mouseMoved: sample(at: later, count: 0, input: first...first),
+            .keyDown: sample(at: later, count: 11, input: later...later),
+        ])
+        let pending = replay(changes, through: &recognition)
+        #expect(pending == [.candidate(at: first, expiresAt: first + RestInputRecognition.confirmationWindow)])
+        #expect(recognition.flush(at: later + 1) == [.returned(at: first), .returned(at: later)])
+    }
+
+    @Test
+    func skipsTapDuplicatesAndBoundsTheFirstOfMultipleEvents() {
+        let poll = start + 299.98
+        let tappedAt = start + 300
+        let latest = start + 300.02
+        var hid = HIDRestInput()
+        let initial = sample(at: poll, count: 10, input: start...start)
+        _ = hid.consume([.keyDown: initial, .mouseMoved: initial])
+        hid.recordTap(type: .keyDown, at: tappedAt)
+
+        let changes = hid.consume([
+            .keyDown: sample(at: latest, count: 11, input: tappedAt...tappedAt),
+            .mouseMoved: sample(at: latest, count: 12, input: latest...latest),
+        ])
+        var recognition = RestInputRecognition()
+        let pending = replay(changes, through: &recognition)
+        #expect(pending == [.candidate(at: poll, expiresAt: latest + RestInputRecognition.confirmationWindow)])
+        #expect(recognition.flush(at: latest + 1) == [.estimatedReturn(earliest: poll, latest: latest)])
+        #expect(hid.consume([
+            .keyDown: sample(at: latest + 1, count: 11, input: tappedAt...tappedAt),
+            .mouseMoved: sample(at: latest + 1, count: 12, input: latest...latest),
+        ]).isEmpty)
+    }
+
+    private func sample(at date: Date, count: UInt32, input: ClosedRange<Date>) -> HIDRestInput.Sample {
+        .init(date: date, count: count, lastInput: input)
+    }
+
+    private func replay(_ samples: [HIDRestInput.Measurement], through recognition: inout RestInputRecognition) -> [RestInputEvent] {
+        samples.flatMap {
+            recognition.observe(earliest: $0.bounds.lowerBound, latest: $0.bounds.upperBound,
+                                isIntentional: $0.isIntentional)
+        }
+    }
+}

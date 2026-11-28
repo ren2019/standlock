@@ -8,7 +8,7 @@ import Testing
 @MainActor
 struct OrdinaryRestTests {
     @Test(arguments: [WorkScheduleMode.fixed, .flexible], [240.0, 300.0, 420.0])
-    func aQuietReturnUsesTheRoundTargetAndOriginalReturnTime(mode: WorkScheduleMode, duration: TimeInterval) throws {
+    func aQuietReturnUsesTheRoundTargetAndOriginalReturnTime(mode: WorkScheduleMode, duration: TimeInterval) async throws {
         let start = Date()
         let (coordinator, _, _, log) = coordinatorWithInterval()
         defer { coordinator.stop() }
@@ -22,6 +22,7 @@ struct OrdinaryRestTests {
         coordinator.observeRestInput(.available(at: start))
         let returnedAt = start + duration
         coordinator.observeRestInput(.returned(at: returnedAt))
+        if duration >= 300 { try #require(await waitUntil { coordinator.currentStatistics.breaksCompleted == 1 }) }
 
         let next = try #require(coordinator.localStatus(now: returnedAt).nextBreakAt)
         if duration >= 300 {
@@ -42,7 +43,7 @@ struct OrdinaryRestTests {
     }
 
     @Test(arguments: [false, true])
-    func aClickAndItsInputCandidateSkipOnlyTheCapturedRound(candidateFirst: Bool) throws {
+    func aClickAndItsConfirmedReturnSkipOnlyTheCapturedRound(returnFirst: Bool) async throws {
         let start = Date()
         let (coordinator, _, _, log) = coordinatorWithInterval()
         defer { coordinator.stop() }
@@ -52,15 +53,22 @@ struct OrdinaryRestTests {
         let target = try #require(coordinator.pendingBreakTarget)
         let clickAt = start + 360
         let candidate = RestInputEvent.candidate(at: clickAt, expiresAt: clickAt + 0.35)
-        if candidateFirst { coordinator.observeRestInput(candidate) }
+        if returnFirst {
+            coordinator.observeRestInput(candidate)
+            coordinator.observeRestInput(.returned(at: clickAt))
+        }
         coordinator.skipNextBreak(target: target, now: clickAt)
-        if !candidateFirst { coordinator.observeRestInput(candidate) }
-        coordinator.observeRestInput(.returned(at: clickAt))
+        if !returnFirst {
+            coordinator.observeRestInput(candidate)
+            coordinator.observeRestInput(.returned(at: clickAt))
+        }
         let nextTarget = try #require(coordinator.pendingBreakTarget)
         coordinator.skipNextBreak(target: target, now: clickAt + 1)
+        try await Task.sleep(for: .milliseconds(420))
 
         #expect(nextTarget != target)
         #expect(coordinator.pendingBreakTarget == nextTarget)
+        #expect(coordinator.localStatus(now: clickAt).nextBreakAt == clickAt + 2400)
         #expect(coordinator.currentStatistics.breaksCompleted == 0)
         #expect(coordinator.currentStatistics.breaksSkipped == 1)
         #expect(log.records.count == 1)
@@ -129,7 +137,7 @@ struct OrdinaryRestTests {
     }
 
     @Test(arguments: [299.99, 300.0, 300.01])
-    func confirmationDoesNotRoundTheFirstInputUpToTheTarget(duration: TimeInterval) throws {
+    func confirmationDoesNotRoundTheFirstInputUpToTheTarget(duration: TimeInterval) async throws {
         let start = Date()
         let (coordinator, _, _, log) = coordinatorWithInterval()
         defer { coordinator.stop() }
@@ -140,10 +148,58 @@ struct OrdinaryRestTests {
         coordinator.observeRestInput(.candidate(at: firstInput, expiresAt: start + 300.25))
         coordinator.observeRestInput(.returned(at: firstInput))
         let qualifies = duration >= 300
+        if qualifies { try #require(await waitUntil { coordinator.currentStatistics.breaksCompleted == 1 }) }
 
         #expect(coordinator.currentStatistics.breaksCompleted == (qualifies ? 1 : 0))
         #expect(coordinator.localStatus().nextBreakAt == (qualifies ? firstInput : start) + 2400)
         #expect(log.records.first?.end == (qualifies ? firstInput : nil))
+    }
+
+    @Test
+    func uncertainHIDBoundaryCrossingTheTargetDoesNotSettleTheRound() {
+        let start = Calendar.current.startOfDay(for: Date() + 86400) + 36000
+        let (coordinator, _, _, log) = coordinatorWithInterval()
+        defer { coordinator.stop() }
+        coordinator.start(with: [makeSchedule(breakInterval: 2400, breakDuration: 300)],
+                          preferences: AppPreferences(idleDetectionEnabled: true), now: start)
+        coordinator.observeRestInput(.available(at: start))
+        coordinator.observeRestInput(.estimatedReturn(earliest: start + 299.98, latest: start + 300.02))
+
+        #expect(coordinator.localStatus(now: start + 301).nextBreakAt == start + 2400)
+        #expect(coordinator.currentStatistics.breaksCompleted == 0)
+        #expect(log.records.first?.outcome == nil)
+        #expect(log.records.first?.end == start + 300.02)
+    }
+
+    @Test
+    func restInferenceAndDeskPresenceUseIndependentEvidence() {
+        let start = Date()
+        let (coordinator, _, _, log) = coordinatorWithInterval()
+        defer { coordinator.stop() }
+        coordinator.start(with: [], preferences: AppPreferences(), now: start)
+        coordinator.observeRestInput(.available(at: start))
+        #expect(coordinator.deskPresence(at: start) == .unknown)
+        coordinator.observeRestInput(.returned(at: start))
+        #expect(coordinator.deskPresence(at: start) == .present(at: start, evidence: .localInput))
+        #expect(coordinator.deskPresence(at: start + 300) == .unknown)
+
+        let returned = start + 420
+        coordinator.observeRestInput(.returned(at: returned))
+        #expect(log.records.first?.recordedRange?.duration == 420)
+        #expect(log.records.first?.startEvidence == .inputEstimate)
+        #expect(coordinator.deskPresence(at: returned) == .present(at: returned, evidence: .localInput))
+        #expect(coordinator.deskPresence(at: returned + 60) == .unknown)
+        #expect(log.records.count == 1)
+
+        coordinator.observeRestInput(.unavailable(at: returned + 1))
+        coordinator.observeRestInput(.returned(at: returned + 1))
+        #expect(coordinator.deskPresence(at: returned + 2) == .unknown)
+
+        coordinator.confirmDeskAbsence(at: returned + 2)
+        #expect(coordinator.deskPresence(at: returned + 3) == .away(confirmedAt: returned + 2))
+        coordinator.observeRestInput(.available(at: returned + 3))
+        coordinator.observeRestInput(.returned(at: returned + 4))
+        #expect(coordinator.deskPresence(at: returned + 4) == .present(at: returned + 4, evidence: .localInput))
     }
 
     @Test
@@ -453,6 +509,77 @@ struct OrdinaryRestTests {
         #expect(recorded.recordedRange == nil)
     }
 
+    @Test
+    func aRelaunchKeepsTheKnownIdleCreditInStatistics() async throws {
+        let start = Calendar.current.startOfDay(for: Date() + 86400) + 36000
+        let due = start + 2400
+        let schedule = makeSchedule(breakInterval: 2400, breakDuration: 300)
+        let preferences = AppPreferences(idleDetectionEnabled: true)
+        let (original, _, _, log) = coordinatorWithInterval()
+        original.start(with: [schedule], preferences: preferences, statistics: BreakStatistics(date: start), now: start)
+        original.observeRestInput(.available(at: due - 300))
+        await original.scheduledBreakDue(at: due, context: .clear, processingAt: due)
+        let state = try JSONDecoder().decode(EnforcementState.self, from: JSONEncoder().encode(original.captureEnforcementState()))
+        let stats = original.currentStatistics
+        original.stop()
+
+        let (reopened, _, _, _) = coordinatorWithInterval()
+        defer { reopened.stop() }
+        var history = BreakHistory()
+        history.recordDay(stats, hasActiveSchedule: true)
+        reopened.onRestInterval = { history.recordInterval($0); log.records.append($0) }
+        reopened.start(with: [schedule], preferences: preferences, statistics: stats, restoring: state, now: due + 60)
+
+        #expect(history.aggregateStats(for: .today, referenceDate: due).totalCompleted == 1)
+        #expect(history.aggregateStats(for: .today, referenceDate: due).recordedBreakTime == 300)
+        #expect(log.records.first?.end == due)
+        #expect(reopened.captureEnforcementState().waitingForRestReturn != nil)
+    }
+
+    @Test
+    func aPostponedBreakStartsItsNewRestAtTheSecondFullscreen() async throws {
+        let (coordinator, scheduler, locker, log) = coordinatorWithInterval(deferralPollingInterval: 0.02)
+        defer { coordinator.stop() }
+        let due = Date() + 0.05
+        scheduler.nextBreakAfter = nil
+        scheduler.nextBreakTimeToReturn = due
+        coordinator.start(with: [makeSchedule(breakInterval: 2400, breakDuration: 300)],
+                          preferences: AppPreferences(postponeReturnDelay: 1, idleDetectionEnabled: false),
+                          now: due - 2400)
+        coordinator.observeRestInput(.available(at: due - 10))
+        try #require(await waitUntil { locker.isShowing })
+        coordinator.postponeActiveBreak(now: try #require(locker.lastShownAt) + 0.01)
+        try #require(await waitUntil { locker.showCount == 2 })
+        let reappeared = try #require(locker.lastShownAt)
+        coordinator.completeActiveBreak(now: reappeared + 300)
+        let record = try #require(log.records.last)
+        #expect(log.records.count == 2)
+        #expect(record.startEvidence == .fullscreen)
+        #expect(record.start == record.observedFrom)
+        let duration = try #require(record.recordedRange?.duration)
+        #expect(abs(duration - 300) < 0.05)
+        #expect(coordinator.currentStatistics.breaksCompleted == 1)
+    }
+
+    @Test
+    func pomodoroKeepsFullIdleCreditDuringSharing() async throws {
+        let detector = MockDetector()
+        detector.contextToReturn = DetectionContext(screenSharingActive: true, idleDuration: 600)
+        let coordinator = BreakCoordinator(scheduler: MockScheduler(), detector: detector, locker: MockLocker())
+        defer { coordinator.stop() }
+        coordinator.start(with: [], preferences: AppPreferences(screenSharingDetectionEnabled: true,
+            screenSharingPostDeferral: .skipBreak, idleDetectionEnabled: true))
+        coordinator.startPomodoro(PomodoroConfiguration(focus: 60, shortBreak: 60, longBreak: 60, rounds: 2),
+                                  level: .gentle)
+        coordinator.skipPomodoroPhase()
+        try #require(await waitUntil {
+            coordinator.pomodoroSession?.phase == .focus(round: 2) || coordinator.currentStatistics.breaksDeferred > 0
+        })
+        #expect(coordinator.pomodoroSession?.phase == .focus(round: 2))
+        #expect(coordinator.currentStatistics.breaksCompleted == 1)
+        #expect(coordinator.currentStatistics.breaksDeferred == 0)
+    }
+
     @Test(arguments: [false, true])
     func aSharingConditionStaysAttachedToTheDeferredRound(sharingFirst: Bool) async throws {
         let now = Date()
@@ -503,13 +630,14 @@ struct OrdinaryRestTests {
         var records: [RestInterval] = []
     }
 
-    private func coordinatorWithInterval() -> (
+    private func coordinatorWithInterval(deferralPollingInterval: TimeInterval = 10) -> (
         BreakCoordinator, MockScheduler, MockLocker, RestLog
     ) {
         let scheduler = MockScheduler()
         scheduler.nextBreakAfter = { $0 + 2400 }
         let locker = MockLocker()
-        let coordinator = BreakCoordinator(scheduler: scheduler, detector: MockDetector(), locker: locker)
+        let coordinator = BreakCoordinator(scheduler: scheduler, detector: MockDetector(), locker: locker,
+                                           deferralPollingInterval: deferralPollingInterval)
         let log = RestLog()
         coordinator.onRestInterval = { log.records.append($0) }
         return (coordinator, scheduler, locker, log)

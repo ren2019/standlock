@@ -169,7 +169,7 @@ private struct RestIntervalEditor: View {
     }
 
     private var validCorrection: Bool {
-        source != .corrected || (start < end && end <= Date())
+        correction?.isValid() != false
     }
 
     private var correction: RestInterval.Correction? {

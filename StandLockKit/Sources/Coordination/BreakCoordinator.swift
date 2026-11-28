@@ -189,6 +189,8 @@ public final class BreakCoordinator {
     private var ordinaryRound: ScheduledRestRound?
     private var restObservation: RestObservation?
     private var restPresentation: RestPresentation?
+    private var idleReturnProposal: (roundID: UUID, observation: RestObservation, at: Date, task: Task<Void, Never>)?
+    private var presence = DeskPresenceInference()
     private var returnAfterDue: (roundID: UUID, observation: RestObservation, at: Date)?
     private var waitingForRestReturn: RestReturnWait?
     private var restTailTimer: Task<Void, Never>?
@@ -208,6 +210,7 @@ public final class BreakCoordinator {
     /// has already gone by.
     private static let minimumLeadTime: TimeInterval = 60
     private static let minimumIdleCredit: TimeInterval = 60
+    private static let explicitActionWindow: Duration = .milliseconds(350)
     private static let unownedRestThreshold: TimeInterval = 300
     private static let fullscreenLookback: TimeInterval = 300
     private static let fullscreenTail: TimeInterval = 120
@@ -342,6 +345,8 @@ public final class BreakCoordinator {
         restTailTimer = nil
         finishRestPresentation(at: Date(), evidence: .interruption, outcome: nil)
         restObservation = nil
+        inputMonitoringAvailable = false
+        presence = DeskPresenceInference()
     }
 
     /// Ignored while a Pomodoro session runs: stop the session instead.
@@ -460,6 +465,7 @@ public final class BreakCoordinator {
             suspensions.insert(reason)
             return
         }
+        presence.invalidateInput(through: now)
         interruptRestObservation(at: now)
         suspensions.insert(reason)
 
@@ -939,6 +945,7 @@ public final class BreakCoordinator {
     /// The pending slot and the deferral flag always end together: whoever concludes a slot
     /// concludes the poll that was waiting on it.
     private func clearPendingBreak() {
+        finishIdleReturnWithoutCredit()
         pendingBreakScheduleID = nil
         pendingBreakDate = nil
         isDeferringBreak = false
@@ -1078,7 +1085,8 @@ public final class BreakCoordinator {
     }
 
     func scheduledBreakDue(at date: Date, context: DetectionContext, processingAt now: Date = Date()) async {
-        guard pendingBreakDate == date, let round = ordinaryRound,
+        if let proposal = idleReturnProposal { await proposal.task.value }
+        guard !Task.isCancelled, pendingBreakDate == date, let round = ordinaryRound,
               let schedule = activeSchedules.first(where: { $0.id == round.scheduleID }) else { return }
         await triggerBreak(for: .schedule(schedule, slot: date), context: context, dueAt: date, processingAt: now)
     }
@@ -1104,10 +1112,12 @@ public final class BreakCoordinator {
                                     quietSince: delayedReturn?.observation.quietSince ?? restObservation?.quietSince)
         let duration = breakDuration(for: source)
         let fullCredit = idleCredit >= max(duration, Self.minimumIdleCredit)
-        let sharingActive = context.screenSharingActive && preferences.screenSharingDetectionEnabled
-        sawSharingDeferral = wasDeferring && sawSharingDeferral || sharingActive
+        if schedule != nil {
+            sawSharingDeferral = (wasDeferring && sawSharingDeferral) ||
+                (context.screenSharingActive && preferences.screenSharingDetectionEnabled)
+        }
 
-        if let deferral = shouldDefer(context: context), schedule != nil || !fullCredit || sawSharingDeferral {
+        if let deferral = shouldDefer(context: context), schedule != nil || !fullCredit {
             pendingBreakScheduleID = schedule?.id
             pendingBreakDate = dueAt ?? ordinaryRound?.dueAt ?? now
             isDeferringBreak = true
@@ -1123,15 +1133,22 @@ public final class BreakCoordinator {
                     guard !Task.isCancelled else { return }
                     let freshContext = await self.detector.currentContext()
                     guard !Task.isCancelled else { return }
-                    self.sawSharingDeferral = self.sawSharingDeferral ||
-                        (freshContext.screenSharingActive && self.preferences.screenSharingDetectionEnabled)
+                    if schedule != nil {
+                        self.sawSharingDeferral = self.sawSharingDeferral ||
+                            (freshContext.screenSharingActive && self.preferences.screenSharingDetectionEnabled)
+                    }
                     if let reason = self.shouldDefer(context: freshContext) {
                         self.eventContinuation.yield(.breakDeferred(reason, nextAttempt: Date().addingTimeInterval(self.deferralPollingInterval)))
                         continue
                     }
-                    if self.sawSharingDeferral && self.preferences.screenSharingPostDeferral == .skipBreak {
-                        await self.waitForRestInput(at: Date())
-                        guard !Task.isCancelled else { return }
+                    let skip = schedule == nil
+                        ? self.shouldSkipAfterDeferral(reason: deferral)
+                        : self.sawSharingDeferral && self.preferences.screenSharingPostDeferral == .skipBreak
+                    if skip {
+                        if schedule != nil {
+                            await self.waitForRestInput(at: Date())
+                            guard !Task.isCancelled else { return }
+                        }
                         if let schedule { self.cycleIndices[schedule.id, default: 0] += 1 }
                         self.clearPendingBreak()
                         if self.isFocusCover(source) { self.recordPomodoroTally(.focusEnded) }
@@ -1227,7 +1244,8 @@ public final class BreakCoordinator {
         let canPostpone = canPostpone && !(schedule == nil && pomodoroBreakPostponed)
         if let schedule {
             let earliest = startedAt.addingTimeInterval(-Self.fullscreenLookback)
-            let start = restObservation.map { min(startedAt, max(earliest, $0.quietSince)) } ?? startedAt
+            let quietSince = source.postponeCount == 0 ? restObservation?.quietSince : nil
+            let start = quietSince.map { min(startedAt, max(earliest, $0)) } ?? startedAt
             restPresentation = RestPresentation(start: start, shownAt: startedAt, scheduleID: schedule.id)
         }
         currentBreak = breakEvent
@@ -1293,6 +1311,10 @@ public final class BreakCoordinator {
         if context.calendarEventActive && preferences.calendarDetectionEnabled { return .calendarEvent }
         if context.screenSharingActive && preferences.screenSharingDetectionEnabled { return .screenSharing }
         return nil
+    }
+
+    private func shouldSkipAfterDeferral(reason: DeferralReason) -> Bool {
+        reason == .screenSharing && preferences.screenSharingPostDeferral == .skipBreak
     }
 
     private func shouldReduce(context: DetectionContext) -> DisciplineLevel? {
@@ -1582,6 +1604,14 @@ public final class BreakCoordinator {
 }
 
 extension BreakCoordinator {
+    public func deskPresence(at date: Date = Date()) -> DeskPresence {
+        presence.inference(at: date)
+    }
+
+    public func confirmDeskAbsence(at date: Date = Date()) {
+        presence.record(.away(confirmedAt: date))
+    }
+
     public func observeRestInput(_ event: RestInputEvent) {
         restObserverConfigured = true
         switch event {
@@ -1591,6 +1621,7 @@ extension BreakCoordinator {
             beginRestObservation(at: at)
         case .unavailable(let at):
             inputMonitoringAvailable = false
+            presence.invalidateInput(through: at)
             interruptRestObservation(at: at)
         case .candidate(let at, let expiresAt):
             guard let observation = restObservation, at >= observation.quietSince,
@@ -1599,8 +1630,12 @@ extension BreakCoordinator {
         case .rejected(let at):
             if restObservation?.candidate?.at == at { restObservation?.candidate = nil }
         case .returned(let at):
+            if inputMonitoringAvailable, !isSuspended { presence.record(.present(at: at, evidence: .localInput)) }
             observeRestReturn(earliest: at, latest: at)
         case .estimatedReturn(let earliest, let latest):
+            if inputMonitoringAvailable, !isSuspended, earliest <= latest {
+                presence.record(.present(at: latest, evidence: .localInput))
+            }
             observeRestReturn(earliest: earliest, latest: latest)
         }
     }
@@ -1611,7 +1646,9 @@ extension BreakCoordinator {
     }
 
     private func interruptRestObservation(at date: Date) {
-        if waitingForRestReturn != nil {
+        if idleReturnProposal != nil {
+            finishIdleReturnWithoutCredit()
+        } else if waitingForRestReturn != nil {
             closePendingRestInterval()
         } else if let delayed = returnAfterDue, delayed.at <= date {
             recordQuietInterval(delayed.observation, until: delayed.at, evidence: .inputEstimate, owner: ordinaryRound)
@@ -1668,6 +1705,7 @@ extension BreakCoordinator {
             return
         }
         defer { beginRestObservation(at: latest) }
+        guard idleReturnProposal == nil else { return }
         let roundAndSchedule = restLogOwner(at: earliest)
         if let (round, _) = roundAndSchedule, pendingBreakScheduleID != nil,
            !isDeferringBreak, !isStartingBreakEarly, earliest > round.dueAt {
@@ -1681,10 +1719,34 @@ extension BreakCoordinator {
            preferences.idleDetectionEnabled, canSettle(round, schedule: schedule, at: earliest),
            eligibleQuietTime(since: observation.quietSince, until: earliest, round: round, schedule: schedule)
              >= max(round.target, Self.minimumIdleCredit) {
-            settleIdleRound(round, schedule: schedule, at: latest, returnAt: latest, observation: observation)
+            proposeIdleReturn(round, observation: observation, earliest: earliest, at: latest)
         } else {
             recordQuietInterval(observation, until: latest, evidence: .inputEstimate)
         }
+    }
+
+    private func proposeIdleReturn(_ round: ScheduledRestRound, observation: RestObservation, earliest: Date, at date: Date) {
+        let task = Task { [weak self] in
+            try? await Task.sleep(for: Self.explicitActionWindow)
+            guard !Task.isCancelled, let self, self.idleReturnProposal?.roundID == round.id else { return }
+            self.idleReturnProposal = nil
+            guard self.pendingBreakTarget == round.id,
+                  let (current, schedule) = self.restLogOwner(at: earliest),
+                  !self.isDeferringBreak, !self.isStartingBreakEarly, self.preferences.idleDetectionEnabled,
+                  self.canSettle(current, schedule: schedule, at: earliest) else {
+                self.recordQuietInterval(observation, until: date, evidence: .inputEstimate, owner: round)
+                return
+            }
+            self.settleIdleRound(current, schedule: schedule, at: date, returnAt: date, observation: observation)
+        }
+        idleReturnProposal = (round.id, observation, date, task)
+    }
+
+    private func finishIdleReturnWithoutCredit() {
+        guard let proposal = idleReturnProposal else { return }
+        proposal.task.cancel()
+        idleReturnProposal = nil
+        recordQuietInterval(proposal.observation, until: proposal.at, evidence: .inputEstimate, owner: ordinaryRound)
     }
 
     private func restLogOwner(at date: Date) -> (ScheduledRestRound, Schedule)? {
@@ -1707,10 +1769,12 @@ extension BreakCoordinator {
     }
 
     private func recordExplicitRestInput(at date: Date, outcome: RestInterval.Outcome? = nil) {
-        if let observation = restObservation {
-            recordQuietInterval(observation, until: date, evidence: .explicitAction, outcome: outcome)
-        }
-        beginRestObservation(at: date)
+        let observation = idleReturnProposal?.observation ?? restObservation
+        idleReturnProposal?.task.cancel()
+        idleReturnProposal = nil
+        if let observation { recordQuietInterval(observation, until: date, evidence: .explicitAction, outcome: outcome) }
+        presence.record(.present(at: date, evidence: .explicitAction))
+        beginRestObservation(at: max(date, restObservation?.quietSince ?? date))
     }
 
     private func canSettle(_ round: ScheduledRestRound, schedule: Schedule, at date: Date) -> Bool {
@@ -1759,7 +1823,7 @@ extension BreakCoordinator {
         let interval = observation.map {
             RestInterval(id: $0.id, scheduleID: schedule.id, start: $0.quietSince, end: returnAt ?? date,
                          startEvidence: .inputEstimate, endEvidence: returnAt == nil ? .unknown : .inputEstimate,
-                         outcome: .completed)
+                         outcome: .completed, knownThrough: returnAt == nil ? date : nil)
         }
         if let returnAt {
             if let interval { onRestInterval?(interval) }
@@ -1778,6 +1842,7 @@ extension BreakCoordinator {
     @discardableResult
     private func finishRestPresentation(at end: Date, evidence: RestInterval.Evidence, outcome: RestInterval.Outcome?,
                                         keepForTail: Bool = false) -> RestInterval? {
+        if evidence == .explicitAction { presence.record(.present(at: end, evidence: .explicitAction)) }
         guard let presentation = restPresentation else { return nil }
         restPresentation = nil
         if evidence == .explicitAction || outcome == .completed {
@@ -1821,11 +1886,14 @@ extension BreakCoordinator {
         let confirmedEnd = confirmedAt.flatMap { at in
             at >= interval.end && (wait.tailDeadline.map { at <= $0 } ?? true) ? at : nil
         }
+        let legacyIdleCutoff = interval.observedFrom == nil && interval.endEvidence == .unknown
+            ? wait.completedAt : nil
         let result = RestInterval(id: interval.id, scheduleID: interval.scheduleID, start: interval.start,
                                   end: confirmedEnd ?? interval.end, startEvidence: interval.startEvidence,
                                   endEvidence: confirmedEnd == nil ? interval.endEvidence : .inputEstimate,
                                   observedFrom: interval.observedFrom, observedUntil: interval.observedUntil,
-                                  outcome: interval.outcome)
+                                  outcome: interval.outcome,
+                                  knownThrough: confirmedEnd == nil ? interval.knownThrough ?? legacyIdleCutoff : nil)
         if result.start < result.end { onRestInterval?(result) }
         onEnforcementStateChanged?()
     }

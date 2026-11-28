@@ -19,6 +19,11 @@ public struct RestInterval: Codable, Equatable, Sendable, Identifiable {
     public enum Correction: Codable, Equatable, Sendable {
         case bounds(start: Date, end: Date)
         case excluded
+
+        public func isValid(at now: Date = Date()) -> Bool {
+            if case let .bounds(start, end) = self { return start < end && end <= now }
+            return true
+        }
     }
 
     public let id: UUID
@@ -31,12 +36,14 @@ public struct RestInterval: Codable, Equatable, Sendable, Identifiable {
     public let observedUntil: Date?
     public let outcome: Outcome?
     public let isReminderOnly: Bool?
+    /// Confirmed coverage when the actual end of the rest is still unknown.
+    public let knownThrough: Date?
     public internal(set) var correction: Correction?
 
     public init(id: UUID = UUID(), scheduleID: UUID? = nil, start: Date, end: Date,
                 startEvidence: Evidence, endEvidence: Evidence,
                 observedFrom: Date? = nil, observedUntil: Date? = nil, outcome: Outcome? = nil,
-                isReminderOnly: Bool? = nil) {
+                isReminderOnly: Bool? = nil, knownThrough: Date? = nil) {
         self.id = id
         self.scheduleID = scheduleID
         self.start = start
@@ -47,6 +54,7 @@ public struct RestInterval: Codable, Equatable, Sendable, Identifiable {
         self.observedUntil = observedUntil
         self.outcome = outcome
         self.isReminderOnly = isReminderOnly
+        self.knownThrough = knownThrough
     }
 
     public var recordedRange: DateInterval? {
@@ -57,10 +65,14 @@ public struct RestInterval: Codable, Equatable, Sendable, Identifiable {
             return nil
         case nil:
             guard isReminderOnly != true else { return nil }
-            let hasObservedTime = isObservedFullscreen
-            guard hasObservedTime || (startEvidence != .unknown && startEvidence != .interruption
-                && endEvidence != .unknown && endEvidence != .interruption) else { return nil }
-            return start < end ? DateInterval(start: start, end: end) : nil
+            let hasKnownStart = startEvidence != .unknown && startEvidence != .interruption
+            let hasKnownEnd = endEvidence != .unknown && endEvidence != .interruption
+            if isObservedFullscreen || (hasKnownStart && hasKnownEnd) {
+                return start < end ? DateInterval(start: start, end: end) : nil
+            }
+            guard hasKnownStart, let knownThrough else { return nil }
+            let countedEnd = min(end, knownThrough)
+            return start < countedEnd ? DateInterval(start: start, end: countedEnd) : nil
         }
     }
 

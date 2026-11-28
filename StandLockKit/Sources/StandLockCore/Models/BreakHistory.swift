@@ -85,6 +85,20 @@ public struct BreakHistory: Codable, Sendable {
         revision += 1
     }
 
+    public mutating func restoreAtLaunch(at now: Date, savedStatistics: BreakStatistics?,
+                                         hasActiveSchedule: Bool, averageBreakDuration: TimeInterval) -> BreakStatistics {
+        enableIntervalTiming(at: now, legacyStatistics: savedStatistics,
+                             hasActiveSchedule: hasActiveSchedule, averageBreakDuration: averageBreakDuration)
+        if let cutoff = Calendar.current.date(byAdding: .day, value: -400, to: now) {
+            pruneOlderThan(DailyBreakRecord.dateKey(from: cutoff))
+        }
+
+        var stats = savedStatistics ?? BreakStatistics(date: now)
+        stats.resetWeeklyIfNeeded(currentDate: now)
+        stats.resetDailyIfNeeded(currentDate: now)
+        return restoringLiveCounters(stats)
+    }
+
     /// Reconciles the original live snapshot before it is reset for the current day.
     @discardableResult
     public mutating func enableIntervalTiming(at cutoff: Date, legacyStatistics: BreakStatistics?,
@@ -155,9 +169,9 @@ public struct BreakHistory: Codable, Sendable {
     }
 
     @discardableResult
-    public mutating func correctInterval(id: UUID, with correction: RestInterval.Correction?) -> Bool {
-        guard var interval = intervals[id], interval.correction != correction else { return false }
-        if case let .bounds(start, end) = correction, start >= end { return false }
+    public mutating func correctInterval(id: UUID, with correction: RestInterval.Correction?, now: Date = Date()) -> Bool {
+        guard correction?.isValid(at: now) != false,
+              var interval = intervals[id], interval.correction != correction else { return false }
         interval.correction = correction
         intervals[id] = interval
         revision += 1

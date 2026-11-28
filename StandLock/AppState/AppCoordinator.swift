@@ -257,16 +257,8 @@ final class AppCoordinator: ObservableObject {
 
         let durations = historySchedules.map(\.breakDuration)
         let average = durations.isEmpty ? 300 : durations.reduce(0, +) / Double(durations.count)
-        breakHistory.enableIntervalTiming(at: now, legacyStatistics: rawStatistics,
-                                          hasActiveSchedule: !durations.isEmpty, averageBreakDuration: average)
-        if let cutoff = Calendar.current.date(byAdding: .day, value: -400, to: now) {
-            breakHistory.pruneOlderThan(DailyBreakRecord.dateKey(from: cutoff))
-        }
-
-        var stats = rawStatistics ?? BreakStatistics(date: now)
-        stats.resetWeeklyIfNeeded(currentDate: now)
-        stats.resetDailyIfNeeded(currentDate: now)
-        todayStats = breakHistory.restoringLiveCounters(stats)
+        todayStats = breakHistory.restoreAtLaunch(at: now, savedStatistics: rawStatistics,
+                                                  hasActiveSchedule: !durations.isEmpty, averageBreakDuration: average)
         saveBreakTracking()
     }
 
