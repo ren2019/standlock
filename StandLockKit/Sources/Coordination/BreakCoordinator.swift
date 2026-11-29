@@ -416,8 +416,7 @@ public final class BreakCoordinator {
             if due > now {
                 let dayStart = Calendar.current.startOfDay(for: now)
                 let hasEarlierCandidate = restObservation?.candidate.map { $0.at < dayStart } == true
-                let waitsForDelivery = preferences.idleDetectionEnabled && inputMonitoringAvailable && !hasEarlierCandidate
-                    && idleReturnProposal == nil
+                let waitsForDelivery = preferences.idleDetectionEnabled && inputMonitoringAvailable && idleReturnProposal == nil
                 if waitsForDelivery || hasEarlierCandidate || idleReturnProposal != nil || roundInteraction != nil {
                     deferRestRollover(now: now, dayStart: dayStart, waitsForDelivery: waitsForDelivery)
                     return
@@ -1934,7 +1933,8 @@ extension BreakCoordinator {
             finishExplicitRestLogOnReturn(earliest: earliest, latest: latest, log: log)
         case .rejected(let at):
             guard log.candidateAt == at else { return }
-            finishDeferredExplicitRestLog(at: log.cutoff, evidence: .explicitAction)
+            // The same input batch can deliver another candidate before the press.
+            deferredExplicitRestLog?.candidateAt = nil
         case .available, .unavailable:
             break
         }

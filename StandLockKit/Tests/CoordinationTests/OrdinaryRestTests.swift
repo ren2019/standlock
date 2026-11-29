@@ -1,5 +1,5 @@
 @testable import Coordination
-import Detection
+@testable import Detection
 import Foundation
 import Scheduling
 import StandLockCore
@@ -169,7 +169,7 @@ struct OrdinaryRestTests {
     }
 
     @Test(arguments: [false, true], [false, true])
-    func skipWaitsForEarlierInputBeforeRecordingRest(confirms: Bool, candidateFirst: Bool) throws {
+    func skipWaitsForEarlierInputBeforeRecordingRest(confirms: Bool, candidateFirst: Bool) async throws {
         let start = Date()
         let (coordinator, _, _, log) = coordinatorWithInterval()
         defer { coordinator.stop() }
@@ -195,11 +195,53 @@ struct OrdinaryRestTests {
         #expect(log.records.isEmpty)
         if !candidateFirst { coordinator.observeRestInput(candidate) }
         coordinator.observeRestInput(confirms ? .returned(at: moved) : .rejected(at: moved))
-        #expect(log.records.count == (confirms ? 0 : 1))
+        #expect(log.records.isEmpty)
         if !confirms {
+            try #require(await waitUntil { !log.records.isEmpty })
+            #expect(log.records.count == 1)
             #expect(log.records.first?.end == pressed)
+            #expect(log.records.first?.endEvidence == .explicitAction)
             #expect(log.records.first?.outcome == .skipped)
         }
+    }
+
+    @Test(arguments: [false, true])
+    func skipWaitsForTheCandidateAfterARejection(skipFirst: Bool) throws {
+        let start = Date()
+        let weakMovement = start + 299.60
+        let intentionalInput = start + 299.99
+        let pressed = start + 300.05
+        let released = start + 300.10
+        let (coordinator, _, _, log) = coordinatorWithInterval()
+        defer { coordinator.stop() }
+        coordinator.start(with: [makeSchedule(breakInterval: 2400, breakDuration: 300)],
+                          preferences: AppPreferences(idleDetectionEnabled: true), now: start)
+        coordinator.observeRestInput(.available(at: start))
+        let round = try #require(coordinator.pendingBreakTarget)
+        var recognition = RestInputRecognition()
+        for event in recognition.observe(earliest: weakMovement, latest: weakMovement, isIntentional: false) {
+            coordinator.observeRestInput(event)
+        }
+
+        let replacement = recognition.observe(earliest: intentionalInput, latest: intentionalInput, isIntentional: true)
+        if !skipFirst {
+            for event in replacement { coordinator.observeRestInput(event) }
+        }
+        let interaction = try #require(coordinator.beginRoundInteraction(target: round, at: pressed))
+        coordinator.skipNextBreak(target: round, now: released)
+        coordinator.finishRoundInteraction(interaction)
+        #expect(coordinator.currentStatistics.breaksSkipped == 1)
+        #expect(coordinator.pendingBreakTarget != round)
+        if skipFirst {
+            for event in replacement { coordinator.observeRestInput(event) }
+        }
+        for event in recognition.flush(at: released + 1) {
+            coordinator.observeRestInput(event)
+        }
+
+        #expect(coordinator.currentStatistics.breaksSkipped == 1)
+        #expect(coordinator.currentStatistics.breaksCompleted == 0)
+        #expect(log.records.isEmpty)
     }
 
     @Test
@@ -227,13 +269,13 @@ struct OrdinaryRestTests {
     }
 
     private enum MidnightInputOrder: CaseIterable {
-        case candidateAndConfirmationFirst, candidateFirst, rolloverFirst
+        case candidateAndConfirmationFirst, candidateFirst, rolloverFirst, replacementAfterRollover
     }
 
     @Test(arguments: MidnightInputOrder.allCases)
     private func dailyRolloverKeepsTheReturnForThePreviousDay(order: MidnightInputOrder) async throws {
         let midnight = Calendar.current.startOfDay(for: Date() + 86400)
-        let returned = midnight - 0.2
+        let returned = midnight - (order == .replacementAfterRollover ? 0.01 : 0.2)
         let start = returned - 360
         let (coordinator, _, _, log) = coordinatorWithInterval()
         defer { coordinator.stop() }
@@ -247,13 +289,22 @@ struct OrdinaryRestTests {
 
         let round = try #require(coordinator.pendingBreakTarget)
         coordinator.observeRestInput(.available(at: start))
-        let candidate = RestInputEvent.candidate(at: returned, expiresAt: midnight + 0.15)
-        if order != .rolloverFirst { coordinator.observeRestInput(candidate) }
-        if order == .candidateAndConfirmationFirst { coordinator.observeRestInput(.returned(at: returned)) }
+        var recognition = RestInputRecognition()
+        if order == .replacementAfterRollover {
+            let weakMovement = returned - 0.38
+            recognition.observe(earliest: weakMovement, latest: weakMovement, isIntentional: false)
+                .forEach(coordinator.observeRestInput)
+        }
+        let candidate = recognition.observe(earliest: returned, latest: returned, isIntentional: true)
+        let confirmation = recognition.flush(at: midnight + 1)
+        let candidateFirst = order == .candidateAndConfirmationFirst || order == .candidateFirst
+        if candidateFirst { candidate.forEach(coordinator.observeRestInput) }
+        if order == .candidateAndConfirmationFirst { confirmation.forEach(coordinator.observeRestInput) }
+
         coordinator.refreshDailyRollover(now: midnight + 0.02)
         #expect(coordinator.pendingBreakTarget == round)
-        if order == .rolloverFirst { coordinator.observeRestInput(candidate) }
-        if order != .candidateAndConfirmationFirst { coordinator.observeRestInput(.returned(at: returned)) }
+        if !candidateFirst { candidate.forEach(coordinator.observeRestInput) }
+        if order != .candidateAndConfirmationFirst { confirmation.forEach(coordinator.observeRestInput) }
 
         try #require(await waitUntil { !completions.isEmpty })
         #expect(completions == [returned])
@@ -289,7 +340,7 @@ struct OrdinaryRestTests {
     }
 
     @Test
-    func rejectionAfterMidnightResumesTheNewDaysSchedule() throws {
+    func rejectionAfterMidnightResumesTheNewDaysSchedule() async throws {
         let midnight = Calendar.current.startOfDay(for: Date() + 86400)
         let start = midnight - 360
         let (coordinator, _, _, log) = coordinatorWithInterval()
@@ -306,7 +357,8 @@ struct OrdinaryRestTests {
         #expect(coordinator.pendingBreakTarget == round)
 
         coordinator.observeRestInput(.rejected(at: midnight - 0.2))
-        #expect(coordinator.pendingBreakTarget != round)
+        #expect(coordinator.pendingBreakTarget == round)
+        try #require(await waitUntil { coordinator.pendingBreakTarget != round })
         #expect(coordinator.localStatus(now: midnight).nextBreakAt == midnight + 2400)
         #expect(coordinator.currentStatistics.totalBreaks == 0)
         #expect(log.records.isEmpty)
@@ -977,6 +1029,16 @@ struct OrdinaryRestTests {
     func postponeReturnWaitsForTheOriginalPressedSkip() async throws {
         let (coordinator, scheduler, locker, _) = coordinatorWithInterval(deferralPollingInterval: 0.02)
         defer { coordinator.stop() }
+        var returnAt: Date?
+        let countdown = Task {
+            for await event in coordinator.events {
+                if case .nextBreakScheduled(let date, deferralReason: .postponed) = event {
+                    returnAt = date
+                    return
+                }
+            }
+        }
+        defer { countdown.cancel() }
         let due = Date() + 0.05
         scheduler.nextBreakAfter = nil
         scheduler.nextBreakTimeToReturn = due
@@ -987,8 +1049,9 @@ struct OrdinaryRestTests {
         coordinator.postponeActiveBreak(now: try #require(locker.lastShownAt) + 0.01)
         let round = try #require(coordinator.pendingBreakTarget)
         let interaction = try #require(coordinator.beginRoundInteraction(target: round, at: Date()))
-        try #require(await waitUntil { coordinator.localStatus().nextBreakAt != nil || locker.showCount == 2 })
-        try await Task.sleep(for: .milliseconds(200))
+        try #require(await waitUntil { returnAt != nil })
+        let deadline = try #require(returnAt)
+        try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow) + 0.1))
         #expect(coordinator.pendingBreakTarget == round)
         scheduler.nextBreakAfter = { $0 + 2400 }
         coordinator.skipNextBreak(target: round)
