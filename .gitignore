@@ -47,6 +47,7 @@ IDEWorkspaceChecks.plist
 
 # Archives
 *.xcarchive
+/work/uat/
 
 # Environment / secrets
 .env
