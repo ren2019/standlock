@@ -211,7 +211,7 @@ public final class BreakCoordinator {
     public var onStatisticsUpdated: ((BreakStatistics) -> Void)?
     public var onRestInputBoundary: (() -> Void)?
     public var onRestInterval: ((RestInterval) -> Void)?
-    public var onWorkInterval: ((WorkInterval) -> Void)?
+    public var onWorkInterval: ((WorkInterval, InputObservationGap?) -> Void)?
     public var onInputObservationGap: ((InputObservationGap) -> Void)?
     public var onEnforcementStateChanged: (() -> Void)?
     public var onPriorDayCompletion: ((UUID, Date) -> Void)?
@@ -2129,10 +2129,9 @@ extension BreakCoordinator {
     }
 
     public func refreshWorkHistory(at now: Date = Date()) {
-        guard let onWorkInterval else { return }
-        for interval in workTimeline.observe(at: now, coverage: workCoverage) {
-            onWorkInterval(interval)
-        }
+        guard onWorkInterval != nil else { return }
+        let intervals = workTimeline.observe(at: now, coverage: workCoverage)
+        publishWorkIntervals(intervals)
         let nextObservation = workTimeline.nextObservationAt
         guard workObservation?.date != nextObservation else { return }
         workObservation?.task.cancel()
@@ -2152,10 +2151,21 @@ extension BreakCoordinator {
     public func finishStatisticsCapture(at now: Date = Date()) {
         workObservation?.task.cancel()
         workObservation = nil
-        for interval in workTimeline.observe(at: now, coverage: .inactive) {
-            onWorkInterval?(interval)
-        }
+        let intervals = workTimeline.observe(at: now, coverage: .inactive)
+        publishWorkIntervals(intervals)
         finishInputCoverage(at: now)
+    }
+
+    private func publishWorkIntervals(_ intervals: [WorkInterval]) {
+        guard let onWorkInterval else { return }
+        for interval in intervals {
+            let gapCheckpoint = inputGap.flatMap { gap in
+                interval.knownThrough > gap.start
+                    ? InputObservationGap(id: gap.id, start: gap.start, end: nil, knownThrough: interval.knownThrough)
+                    : nil
+            }
+            onWorkInterval(interval, gapCheckpoint)
+        }
     }
 
     public func statisticsHistory(_ history: BreakHistory, at now: Date) -> BreakHistory {

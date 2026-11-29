@@ -171,6 +171,37 @@ struct OrdinaryWorkTimelineTests {
         #expect(coordinator.currentStatistics.breaksCompleted == 0)
     }
 
+    @Test(arguments: [false, true])
+    func crashRecoveryShowsOnlyTheCheckpointedPortionOfAnInputGap(checkpointSaved: Bool) throws {
+        let start = nextDay(at: 9)
+        let coordinator = BreakCoordinator(scheduler: ScheduleEvaluator(), detector: MockDetector(), locker: MockLocker())
+        let log = HistoryLog(at: start)
+        log.attach(to: coordinator)
+        defer { coordinator.stop() }
+        coordinator.start(with: [makeSchedule(breakInterval: 2400, breakDuration: 300)],
+                          preferences: AppPreferences(), now: start)
+        coordinator.observeRestInput(.available(at: start))
+        coordinator.observeRestInput(.unavailable(at: start + 60))
+        if checkpointSaved {
+            coordinator.refreshWorkHistory(at: start + 240)
+        }
+
+        let shownAt = start + 270
+        let liveHistory = coordinator.statisticsHistory(log.history, at: shownAt)
+        let live = StatisticsTimeline(history: liveHistory, period: .today, anchor: start, now: shownAt,
+                                      calendar: .current)
+        #expect(live.days.first?.inputObservationGaps == [DateInterval(start: start + 60, end: shownAt)])
+
+        let snapshot = try roundTrip(coordinator, history: log.history)
+        let reopened = start + 1800
+        log.restore(snapshot, at: reopened)
+        let history = StatisticsTimeline(history: log.history, period: .today, anchor: start, now: reopened,
+                                         calendar: .current)
+        let expected = checkpointSaved ? [DateInterval(start: start + 60, end: start + 240)] : []
+        #expect(history.days.first?.inputObservationGaps == expected)
+        #expect(history.workDuration == (checkpointSaved ? 240 : 0))
+    }
+
     @Test
     func workAndInputCoverageStopAtSleepAndOnlyResumeWhenFullyAwake() throws {
         let start = nextDay(at: 9)
@@ -254,7 +285,10 @@ struct OrdinaryWorkTimelineTests {
         }
 
         func attach(to coordinator: BreakCoordinator) {
-            coordinator.onWorkInterval = { [weak self] in self?.history.recordWorkInterval($0) }
+            coordinator.onWorkInterval = { [weak self] interval, gapCheckpoint in
+                self?.history.recordWorkInterval(interval)
+                if let gapCheckpoint { self?.history.recordInputObservationGap(gapCheckpoint) }
+            }
             coordinator.onInputObservationGap = { [weak self] in self?.history.recordInputObservationGap($0) }
             coordinator.onRestInterval = { [weak self] in self?.history.recordInterval($0) }
         }

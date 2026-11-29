@@ -111,7 +111,7 @@ public struct BreakHistory: Codable, Sendable {
                                             knownThrough: interval.knownThrough, isOpen: false))
         }
         for gap in inputObservationGaps.values where gap.end == nil {
-            recordInputObservationGap(InputObservationGap(id: gap.id, start: gap.start, end: gap.start))
+            recordInputObservationGap(InputObservationGap(id: gap.id, start: gap.start, end: gap.knownThrough ?? gap.start))
         }
     }
 
@@ -202,9 +202,15 @@ public struct BreakHistory: Codable, Sendable {
 
     @discardableResult
     public mutating func recordInputObservationGap(_ gap: InputObservationGap) -> Bool {
-        guard gap.end.map({ $0 >= gap.start }) ?? true else { return false }
+        guard (gap.end ?? gap.start) >= gap.start,
+              (gap.knownThrough ?? gap.start) >= gap.start else { return false }
         if let old = inputObservationGaps[gap.id] {
-            guard old.start == gap.start, old.end == nil, gap.end != nil else { return false }
+            guard old.start == gap.start, old.end == nil else { return false }
+            if gap.end == nil {
+                guard let checkpoint = gap.knownThrough, checkpoint > (old.knownThrough ?? old.start) else {
+                    return false
+                }
+            }
         }
         inputObservationGaps[gap.id] = gap
         revision += 1

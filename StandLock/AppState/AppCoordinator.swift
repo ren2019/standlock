@@ -489,9 +489,11 @@ final class AppCoordinator: ObservableObject {
     }
 
     private func connectWorkHistory(at now: Date) {
-        coordinator?.onWorkInterval = { [weak self] interval in
-            guard let self, self.breakHistory.recordWorkInterval(interval) else { return }
-            self.saveBreakTracking()
+        coordinator?.onWorkInterval = { [weak self] interval, gapCheckpoint in
+            guard let self else { return }
+            let workChanged = self.breakHistory.recordWorkInterval(interval)
+            let gapChanged = gapCheckpoint.map { self.breakHistory.recordInputObservationGap($0) } ?? false
+            if workChanged || gapChanged { self.saveBreakTracking() }
         }
         coordinator?.refreshWorkHistory(at: now)
     }
