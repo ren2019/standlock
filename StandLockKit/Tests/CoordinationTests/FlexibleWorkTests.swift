@@ -62,7 +62,6 @@ struct FlexibleWorkTests {
     @Test
     func idleCreditRequiresConfirmationAndStartsNextRhythmStepExactlyOnce() async throws {
         let detector = MockDetector()
-        detector.contextToReturn = DetectionContext(idleDuration: 120)
         let locker = MockLocker()
         let coordinator = BreakCoordinator(scheduler: MockScheduler(), detector: detector, locker: locker)
         defer { coordinator.stop() }
@@ -73,7 +72,9 @@ struct FlexibleWorkTests {
             disciplineLevel: .strict
         )
         coordinator.start(with: [], preferences: preferences)
-        coordinator.startWork(now: Date() - 60)
+        let due = Date().addingTimeInterval(0.05)
+        coordinator.startWork(now: due - 60)
+        coordinator.observeRestInput(.available(at: due - 60))
 
         #expect(await waitUntil { locker.isShowing })
         #expect(locker.lastLevel == .strict)

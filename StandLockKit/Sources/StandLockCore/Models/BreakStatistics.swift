@@ -11,6 +11,8 @@ public struct BreakStatistics: Codable, Sendable {
     public var weekStartDate: Date
     /// Optional so statistics saved before Pomodoro still decode; nil means none today.
     public var pomodoroTallies: PomodoroTallies?
+    /// The configured durations of completed Pomodoro breaks since interval timing began.
+    public var pomodoroBreakSeconds: TimeInterval?
 
     public init(date: Date = Date()) {
         self.date = date
@@ -21,6 +23,10 @@ public struct BreakStatistics: Codable, Sendable {
     }
 
     public var totalBreaks: Int { breaksCompleted + breaksSkipped + breaksEscaped }
+
+    var hasDailyActivity: Bool {
+        totalBreaks > 0 || breaksDeferred > 0 || pomodoroTallies.map { !$0.isEmpty } == true
+    }
 
     public var completionRate: Double {
         guard totalBreaks > 0 else { return 0 }
@@ -42,6 +48,7 @@ public struct BreakStatistics: Codable, Sendable {
         breaksEscaped = 0
         breaksDeferred = 0
         pomodoroTallies = nil
+        pomodoroBreakSeconds = nil
         return true
     }
 

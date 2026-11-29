@@ -16,7 +16,6 @@ struct FlexibleBreakProgressTests {
     ) async throws {
         let locker = MockLocker()
         let detector = MockDetector()
-        detector.contextToReturn = DetectionContext(idleDuration: idle)
         let coordinator = BreakCoordinator(scheduler: MockScheduler(), detector: detector, locker: locker)
         defer { coordinator.stop() }
         let preferences = AppPreferences(
@@ -25,7 +24,9 @@ struct FlexibleBreakProgressTests {
             flexibleWork: FlexibleWorkSettings(breakInterval: 1800, breakDuration: 300)
         )
         coordinator.start(with: [], preferences: preferences)
-        coordinator.startWork(now: Date() - 1800)
+        let due = Date().addingTimeInterval(0.05)
+        coordinator.startWork(now: due - 1800)
+        coordinator.observeRestInput(.available(at: due - idle))
 
         try #require(await waitUntil { locker.isShowing })
         let progress = try #require(locker.lastFlexibleProgress)
@@ -41,7 +42,6 @@ struct FlexibleBreakProgressTests {
     func longBreakKeepsItsFifteenMinuteTarget() async throws {
         let locker = MockLocker()
         let detector = MockDetector()
-        detector.contextToReturn = DetectionContext(idleDuration: 300)
         let coordinator = BreakCoordinator(scheduler: MockScheduler(), detector: detector, locker: locker)
         defer { coordinator.stop() }
         let rhythm = FlexibleWorkSettings(
@@ -52,7 +52,9 @@ struct FlexibleBreakProgressTests {
             with: [], preferences: AppPreferences(workScheduleMode: .flexible, flexibleWork: rhythm),
             restoring: EnforcementState(repetitionIndices: [FlexibleWorkSettings.scheduleID: 3])
         )
-        coordinator.startWork(now: Date() - 1800)
+        let due = Date().addingTimeInterval(0.05)
+        coordinator.startWork(now: due - 1800)
+        coordinator.observeRestInput(.available(at: due - 300))
 
         try #require(await waitUntil { locker.isShowing })
         #expect(locker.lastFlexibleProgress?.targetDuration == 900)
@@ -64,7 +66,6 @@ struct FlexibleBreakProgressTests {
     func manuallyStartedBreakBeginsAtZeroProgress() async throws {
         let locker = MockLocker()
         let detector = MockDetector()
-        detector.contextToReturn = DetectionContext(idleDuration: 120)
         let coordinator = BreakCoordinator(scheduler: MockScheduler(), detector: detector, locker: locker)
         defer { coordinator.stop() }
         let preferences = AppPreferences(
@@ -85,7 +86,6 @@ struct FlexibleBreakProgressTests {
     func deadlineSeparatesEarlyExitFromReturnConfirmation() async throws {
         let locker = MockLocker()
         let detector = MockDetector()
-        detector.contextToReturn = DetectionContext(idleDuration: 120)
         let coordinator = BreakCoordinator(scheduler: MockScheduler(), detector: detector, locker: locker)
         var completions = 0
         var statistics: BreakStatistics?
@@ -104,7 +104,9 @@ struct FlexibleBreakProgressTests {
             flexibleWork: FlexibleWorkSettings(breakInterval: 1800, breakDuration: 300, disciplineLevel: .strict)
         )
         coordinator.start(with: [], preferences: preferences)
-        coordinator.startWork(now: Date() - 1800)
+        let due = Date().addingTimeInterval(0.05)
+        coordinator.startWork(now: due - 1800)
+        coordinator.observeRestInput(.available(at: due - 120))
 
         try #require(await waitUntil { locker.isShowing })
         let progress = try #require(locker.lastFlexibleProgress)
@@ -115,12 +117,10 @@ struct FlexibleBreakProgressTests {
         #expect(coordinator.localStatus().nextBreakAt == nil)
         #expect(completions == 0)
 
-        let beforeReturn = Date()
         coordinator.completeActiveBreak(now: progress.deadline)
         coordinator.completeActiveBreak(now: progress.deadline)
-        let afterReturn = Date()
         let next = try #require(coordinator.localStatus().nextBreakAt)
-        #expect((beforeReturn + 1800 ... afterReturn + 1800).contains(next))
+        #expect(next == progress.deadline + 1800)
         try #require(await waitUntil { statistics?.breaksCompleted == 1 })
         #expect(statistics?.breaksSkipped == 0)
         #expect(completions == 1)

@@ -29,4 +29,13 @@ public struct PomodoroTallies: Codable, Sendable, Equatable {
             sessionsAbandoned: lhs.sessionsAbandoned + rhs.sessionsAbandoned
         )
     }
+
+    func maximum(with other: PomodoroTallies) -> PomodoroTallies {
+        PomodoroTallies(
+            focusSeconds: max(focusSeconds, other.focusSeconds),
+            rounds: max(rounds, other.rounds),
+            sessionsFinished: max(sessionsFinished, other.sessionsFinished),
+            sessionsAbandoned: max(sessionsAbandoned, other.sessionsAbandoned)
+        )
+    }
 }

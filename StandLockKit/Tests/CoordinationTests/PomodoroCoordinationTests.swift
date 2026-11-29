@@ -464,12 +464,15 @@ struct PomodoroLifetimeTests {
     }
 
     @Test
-    func returnAfterLongBreakFinishes() async {
+    func returnAfterLongBreakFinishes() async throws {
         let (coordinator, _, _, log) = await onBreak(PomodoroConfiguration(focus: 60, shortBreak: 60, longBreak: 60, rounds: 1))
         defer { coordinator.stop() }
-        #expect(coordinator.pomodoroSession?.phase == .longBreak)
-        coordinator.handleSystemSleep()
-        coordinator.handleSystemWake(now: Date().addingTimeInterval(3600))
+        let session = try #require(coordinator.pomodoroSession)
+        #expect(session.phase == .longBreak)
+        let wakeAt = session.phaseEnd.addingTimeInterval(1)
+        let sleepAt = max(wakeAt.addingTimeInterval(-120), Calendar.current.startOfDay(for: wakeAt))
+        coordinator.handleSystemSleep(now: sleepAt)
+        coordinator.handleSystemWake(now: wakeAt)
         // The nil status follows the completion event; the log appends them on separate turns.
         #expect(await waitUntil { log.completed == 1 && log.statuses.last == .some(nil) })
         #expect(coordinator.pomodoroSession == nil)
@@ -964,8 +967,8 @@ struct PomodoroFocusCoverTests {
         defer { coordinator.stop() }
         coordinator.completeActiveBreak()
         coordinator.skipPomodoroPhase()
-        #expect(await waitUntil { locker.showCount == 2 })
-        #expect(log.skipped == 1)
+        #expect(coordinator.currentStatistics.breaksSkipped == 1)
+        #expect(await waitUntil { locker.showCount == 2 && log.skipped == 1 })
         #expect(locker.lastPomodoroChip == PomodoroChip(round: 2, rounds: 2, isLong: false, isFocus: true))
     }
 

@@ -27,11 +27,10 @@ struct MenuBarView: View {
                         MenuBarPillLabel("Start work", symbol: "play.fill")
                     }
                     .buttonStyle(MenuBarPillStyle())
-                } else if coordinator.canStartBreakNow {
-                    Button { coordinator.startBreakNow() } label: {
-                        MenuBarPillLabel("Break now", symbol: "cup.and.saucer")
+                } else if coordinator.canStartBreakNow, let target = coordinator.pendingBreakTarget {
+                    MenuBarRoundButton("Break now", symbol: "cup.and.saucer", round: target) { target in
+                        coordinator.startBreakNow(target: target)
                     }
-                    .buttonStyle(MenuBarPillStyle())
                 }
             }
             .padding(.bottom, 10)

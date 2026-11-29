@@ -9,6 +9,7 @@ struct QuickActionsView: View {
 
     var body: some View {
         // Tight spacing leaves the two equal pills room for the longest title, Turkish "Duraklat".
+        let breakTarget = coordinator.pendingBreakTarget
         HStack(spacing: 5) {
             if coordinator.isPaused {
                 Button {
@@ -18,16 +19,11 @@ struct QuickActionsView: View {
                 }
                 .buttonStyle(MenuBarPillStyle())
             } else {
-                Button {
-                    coordinator.skipNextBreak()
-                } label: {
-                    MenuBarPillLabel("Skip", symbol: "forward.end")
+                MenuBarRoundButton("Skip", symbol: "forward.end", round: breakTarget) { target in
+                    coordinator.skipNextBreak(target: target)
                 }
-                .buttonStyle(MenuBarPillStyle())
                 // Kit ignores both while a session runs: Stop ends it.
-                .disabled(coordinator.currentScheduleSettings == nil || coordinator.isBreakActive || inSession
-                          || (coordinator.preferences.workScheduleMode == .flexible
-                              && coordinator.nextBreakTime == nil && coordinator.deferralReason == nil))
+                .disabled(breakTarget == nil || coordinator.isBreakActive || inSession)
 
                 Button {
                     showPauseMenu()
