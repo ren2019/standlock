@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@Suite("UAT target installer")
+@Suite("UAT target installer", .serialized)
 struct UATInstallTests {
     @Test func rejectsAnOlderBuildBeforeQuittingTheInstalledApp() throws {
         let fixture = try Fixture()
