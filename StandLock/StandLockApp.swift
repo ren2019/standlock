@@ -1,3 +1,4 @@
+#if !STANDLOCK_STATISTICS_PROTOTYPE
 import SwiftUI
 import StandLockCore
 
@@ -61,3 +62,4 @@ struct StandLockApp: App {
         }
     }
 }
+#endif

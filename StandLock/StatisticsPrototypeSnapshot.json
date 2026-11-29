@@ -1,0 +1,155 @@
+{
+  "today": "2030-04-07",
+  "lastDate": "2030-04-06",
+  "readAt": "示例",
+  "zone": "本地时间",
+  "firstDate": "2030-04-04",
+  "firstWeek": "2030-04-01",
+  "started": "04-06 08:00",
+  "days": {
+    "2030-04-04": {
+      "legacy": 480,
+      "focus": 0,
+      "pomodoroBreak": 0,
+      "rounds": 0,
+      "intervals": [],
+      "recorded": 0,
+      "completed": 2,
+      "skipped": 1,
+      "hasSummary": true
+    },
+    "2030-04-05": {
+      "legacy": 0,
+      "focus": 0,
+      "pomodoroBreak": 0,
+      "rounds": 0,
+      "intervals": [],
+      "recorded": 0,
+      "completed": 0,
+      "skipped": 2,
+      "hasSummary": true
+    },
+    "2030-04-06": {
+      "legacy": 0,
+      "focus": 0,
+      "pomodoroBreak": 0,
+      "rounds": 0,
+      "intervals": [
+        {
+          "status": "work",
+          "start": 32400,
+          "end": 35400,
+          "segments": [
+            {
+              "kind": "work",
+              "start": 32400,
+              "end": 35400
+            }
+          ],
+          "counted": 0,
+          "note": "",
+          "mixed": false
+        },
+        {
+          "status": "recorded",
+          "start": 35400,
+          "end": 36120,
+          "segments": [
+            {
+              "kind": "inferred",
+              "start": 35400,
+              "end": 35520
+            },
+            {
+              "kind": "recorded",
+              "start": 35520,
+              "end": 36120
+            }
+          ],
+          "counted": 720,
+          "note": "休息全屏",
+          "mixed": true
+        },
+        {
+          "status": "work",
+          "start": 36120,
+          "end": 39840,
+          "segments": [
+            {
+              "kind": "work",
+              "start": 36120,
+              "end": 39840
+            }
+          ],
+          "counted": 0,
+          "note": "",
+          "mixed": false
+        },
+        {
+          "status": "inferred",
+          "start": 39840,
+          "end": 40560,
+          "segments": [
+            {
+              "kind": "inferred",
+              "start": 39840,
+              "end": 40560
+            }
+          ],
+          "counted": 720,
+          "note": "",
+          "mixed": false
+        },
+        {
+          "status": "unknown",
+          "start": 43200,
+          "end": 45060,
+          "segments": [
+            {
+              "kind": "unknown",
+              "start": 43200,
+              "end": 45060
+            }
+          ],
+          "counted": 0,
+          "note": "观测中断",
+          "mixed": false
+        },
+        {
+          "status": "work",
+          "start": 49500,
+          "end": 55080,
+          "segments": [
+            {
+              "kind": "work",
+              "start": 49500,
+              "end": 55080
+            }
+          ],
+          "counted": 0,
+          "note": "",
+          "mixed": false
+        },
+        {
+          "status": "recorded",
+          "start": 55080,
+          "end": 56640,
+          "segments": [
+            {
+              "kind": "recorded",
+              "start": 55080,
+              "end": 56640
+            }
+          ],
+          "counted": 1560,
+          "note": "人工确认",
+          "mixed": false
+        }
+      ],
+      "recorded": 3000,
+      "completed": 2,
+      "skipped": 1,
+      "hasSummary": true
+    }
+  }
+}

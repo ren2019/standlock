@@ -1,0 +1,411 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StandLock · 统计原型</title>
+<style>
+:root{
+  color-scheme:light; --ink:#202923; --muted:#5e6c63; --line:#e2e8e2;
+  --paper:#f5f7f3; --card:#fff; --accent:#14644f; --accent-wash:#e7f3ee;
+  --work:#3678ba; --rest:#158268; --quiet:#d9dedb; --axis:#78857c;
+  font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",sans-serif;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font-size:14px}
+button{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible{outline:2px solid #277b64;outline-offset:3px}
+[hidden]{display:none!important}
+.shell{max-width:1192px;margin:auto;padding:25px 32px 26px}
+.mast{display:flex;align-items:center;gap:10px;padding-bottom:20px;border-bottom:1px solid var(--line)}
+.mark{width:26px;height:26px;flex:none;border-radius:8px;background:#22644f;display:grid;place-items:center}
+.mark i{width:12px;height:12px;border:2px solid #e1f2e6;border-radius:50%;border-top-color:#98c6ac;transform:rotate(30deg)}
+.brand{font-weight:700;letter-spacing:-.03em;font-size:16px}
+.prototype{color:var(--muted);font-size:12px;padding-left:10px;border-left:1px solid var(--line)}
+.source{margin-left:auto;color:var(--muted);font-size:12px;text-align:right}
+.header{display:flex;justify-content:space-between;align-items:end;gap:16px;margin:27px 0 20px}
+h1,h2,h3,p{margin:0}
+h1{font-size:36px;font-weight:730;letter-spacing:-.065em;line-height:1.15}
+.periods{display:flex;flex:none;gap:2px;background:#e9eee8;padding:3px;border-radius:9px}
+.periods button{border:0;background:transparent;border-radius:7px;min-width:51px;padding:6px 12px;color:var(--muted)}
+.periods button[aria-pressed=true]{color:var(--ink);font-weight:650;background:white;box-shadow:0 1px 3px #263e2720}
+.layout{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(295px,1fr);gap:14px;align-items:start}
+.card{background:var(--card);border:1px solid var(--line);border-radius:15px;min-width:0}
+.overview,.detail{padding:20px 21px}
+.card-top{display:flex;justify-content:space-between;align-items:start;gap:10px}
+h2{font-size:18px;line-height:1.32;letter-spacing:-.025em}
+.range,.day-caption{margin-top:4px;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+.nav{display:flex;gap:5px;align-items:center}
+.nav button{background:#f7f9f6;border:1px solid var(--line);border-radius:7px;height:28px;min-width:28px;padding:0 8px}
+.nav button:disabled{opacity:.34;cursor:default}
+.nav .arrow{font-size:19px;line-height:1}
+.metrics{display:grid;grid-template-columns:1fr 1fr 1fr;padding:15px 0;margin:15px 0 7px;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.metric{min-width:0;padding:0 12px;border-left:1px solid var(--line)}
+.metric:first-child{padding-left:0;border:0}
+.metric:last-child{padding-right:0}
+.metric-label{font-size:11px;color:var(--muted);white-space:nowrap}
+.metric-value{display:block;margin-top:4px;font-size:21px;font-variant-numeric:tabular-nums;font-weight:720;letter-spacing:-.05em;line-height:1.1;color:var(--ink)}
+.metric:first-child .metric-value{color:var(--accent)}
+.metric-note{font-size:10px;color:var(--muted);margin-top:4px}
+.chart-caption{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:12px 0 7px;color:var(--muted);font-size:11px}
+.chart-caption button{border:0;color:#18634f;background:var(--accent-wash);border-radius:6px;padding:4px 8px}
+.week-chart{--chart-height:236px;position:relative;display:grid;grid-template-columns:repeat(7,minmax(0,1fr)) 43px;gap:0}
+.week-guides{position:absolute;inset:0 43px auto 0;height:var(--chart-height);pointer-events:none}
+.guide{position:absolute;left:0;right:0;border-top:1px solid #e8ede8}
+.week-day{display:flex;flex-direction:column;min-width:0;padding:0;background:none;border:0;border-radius:8px;text-align:center}
+.week-day[aria-pressed=true] .lane{background:#eaf4efb0}
+.week-day[aria-pressed=true] .date-chip{background:#e7f3ee;color:#16543f}
+.week-day:hover .lane,.week-day:focus-visible .lane{background:#edf4ef}
+.week-day:disabled,.calendar-day:disabled{cursor:default}
+.week-day:disabled .date-chip{opacity:.42}
+.week-day:disabled:hover .lane{background:transparent}
+.week-chart.without-intervals{--chart-height:110px}
+.chart-empty{position:absolute;inset:0 43px auto 0;height:var(--chart-height);display:grid;place-content:center;text-align:center;pointer-events:none;color:var(--muted);z-index:2}
+.chart-empty span{background:var(--card);border:1px solid var(--line);border-radius:7px;padding:7px 12px;font-size:11px}
+.lane{display:block;position:relative;height:var(--chart-height);width:calc(100% - 5px);align-self:center;border-radius:7px;transition:background .14s;pointer-events:none}
+.lane::after{content:"";position:absolute;inset:0 0 0 auto;border-right:1px dotted #edf0ed}
+.bar{position:absolute;left:25%;width:50%;border-radius:4px;min-height:2px;z-index:1}
+.recorded,.swatch.recorded{background:var(--rest)}
+.inferred,.swatch.inferred{background:repeating-linear-gradient(135deg,#9fd1bf 0 3px,#d3eae1 3px 6px);border:1px solid #83b9a6}
+.unknown,.swatch.unknown{background:var(--quiet);border:1px dashed #909b93}
+.work,.swatch.work{background:var(--work)}
+.date-chip{padding:4px 1px 3px;border-radius:6px;display:block;margin:5px 2px 0;width:calc(100% - 4px);font-size:11px;font-weight:650}
+.date-chip small{display:block;color:var(--muted);font-size:10px;font-weight:400;margin-top:1px}
+.future .date-chip{opacity:.45}
+.time-axis{position:relative;height:var(--chart-height);font-variant-numeric:tabular-nums;color:var(--axis);font-size:10px}
+.time-axis span{position:absolute;left:6px;transform:translateY(-50%)}
+.legend{display:flex;flex-wrap:wrap;gap:7px 12px;border-top:1px solid var(--line);padding-top:11px;margin-top:12px;color:var(--muted);font-size:11px}
+.legend span,.kind{display:inline-flex;align-items:center;gap:5px}
+.swatch{width:10px;height:10px;border-radius:3px;display:inline-block;flex:none}
+.swatch.empty{border:1px solid #b6c0b9;background:white}
+.detail{position:relative;min-height:380px}
+.detail h3{font-size:12px;color:var(--muted);font-weight:620;margin-top:18px}
+.day-brief{margin:15px 0 0;display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.day-stat{padding:10px 11px;background:#f5f8f5;border-radius:8px}
+.day-stat b{display:block;margin-top:3px;font-size:16px;letter-spacing:-.045em;font-variant-numeric:tabular-nums}
+.day-stat:first-child b{color:var(--accent)}
+.day-axis{margin-top:9px;display:grid;grid-template-columns:49px minmax(0,1fr);column-gap:8px;row-gap:5px;align-items:center;color:var(--muted);font-size:10px}
+.day-track{height:16px;position:relative;border-radius:4px;overflow:hidden;background:#f1f5f1}
+.day-track i{position:absolute;top:0;bottom:0;border-radius:3px;min-width:2px}
+.ticks{position:relative;height:14px;color:var(--axis);font-variant-numeric:tabular-nums}
+.ticks span{position:absolute;transform:translateX(-50%);top:0}
+.ticks span:first-child{transform:none}.ticks span:last-child{transform:translateX(-100%)}
+.detail-list{margin-top:7px}
+.detail-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center;padding:9px 0;border-top:1px solid var(--line)}
+.detail-row:first-child{border-top:0}
+.kind{font-weight:620;font-size:12px}
+.detail-row time{display:block;margin:3px 0 0 15px;color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums}
+.detail-row strong{font-size:12px;font-variant-numeric:tabular-nums;text-align:right}
+.empty-note,.detail-note{color:var(--muted);font-size:12px;line-height:1.6;margin-top:9px}
+.detail-note{padding-top:9px;border-top:1px solid var(--line)}
+.summary{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+.summary h3{font-size:12px;margin-bottom:8px}
+.summary-row{display:grid;grid-template-columns:95px minmax(30px,1fr) 129px;gap:8px;align-items:center;padding:6px 0;color:var(--muted);font-size:11px}
+.summary-row span:last-child{text-align:right;font-variant-numeric:tabular-nums}
+.estimate-track{height:7px;border-radius:5px;background:#f0f3f1;overflow:hidden}
+.estimate-track i{display:block;height:100%;background:#94a79b;border-radius:5px}
+.day-results{margin-top:9px;color:var(--muted);font-size:12px}
+.calendar{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px;margin-top:13px}
+.weekday{text-align:center;color:var(--muted);font-size:11px;padding:1px 0 3px}
+.calendar-day{display:grid;place-items:center;align-content:center;gap:3px;border:1px solid transparent;border-radius:7px;min-height:43px;background:#f0f3f0;font-variant-numeric:tabular-nums;font-size:13px;padding:4px 0}
+.calendar-day small{font-size:9px;white-space:nowrap}
+.calendar-day[aria-pressed=true]{outline:2px solid #1c765c;outline-offset:1px}
+.calendar-day:hover{border-color:#8eaa99}
+.calendar-day:disabled{background:#f7f8f6;color:#8d998f;border-color:transparent}
+.calendar-day.future{background:#f7f8f6;color:#8d998f;}
+.level1{background:#e0f2e9}.level2{background:#b6dfcb}.level3{background:#7bc0a2}.level4{background:#378c6e;color:#fff}.level5{background:#17624d;color:#fff}
+.calendar-legend .swatch{border-radius:2px}
+.legacy-dot{border:1px solid #aab6ad}
+.solo{padding-top:8px}
+.solo .day-track{height:26px}
+.source-note{color:var(--muted);font-size:11px;line-height:1.6;margin:14px 1px 0}
+.footer-strip{padding:11px 14px;margin-top:14px;display:flex;justify-content:space-between;gap:15px;color:var(--muted);font-size:11px}
+.footer-strip b{color:var(--ink)}
+@media(max-width:840px){.shell{padding-inline:19px}.overview,.detail{padding:16px}.layout{grid-template-columns:minmax(0,1.35fr) minmax(258px,1fr);gap:10px}.metric{padding-inline:7px}}
+@media(max-width:670px){.layout{grid-template-columns:1fr}.shell{padding:16px 12px}.mast{padding-bottom:12px}.header{margin:18px 0 14px}h1{font-size:28px}.source{font-size:10px}.detail{min-height:0}.week-chart{--chart-height:206px}.footer-strip{flex-wrap:wrap;gap:4px}}
+@media(max-width:450px){.date-chip .today-label{display:none}}
+</style>
+</head>
+<body>
+<main class="shell">
+  <header class="mast">
+    <span class="mark" aria-hidden="true"><i></i></span>
+    <span class="brand">StandLock</span>
+    <span class="prototype">统计原型</span>
+    <span class="source" id="source"></span>
+  </header>
+  <div class="header">
+    <h1>工作与休息</h1>
+    <nav class="periods" aria-label="统计周期">
+      <button data-view="day" aria-pressed="false">日</button>
+      <button data-view="week" aria-pressed="true">周</button>
+      <button data-view="month" aria-pressed="false">月</button>
+    </nav>
+  </div>
+  <div class="layout">
+    <section class="card overview" aria-labelledby="overview-title">
+      <header class="card-top">
+        <div><h2 id="overview-title"></h2><p class="range" id="range"></p></div>
+        <div class="nav">
+          <button class="arrow" id="prev" aria-label="上一时段">‹</button>
+          <button id="today">最近一天</button>
+          <button class="arrow" id="next" aria-label="下一时段">›</button>
+        </div>
+      </header>
+      <div class="metrics" id="metrics"></div>
+      <div id="plot"></div>
+      <div id="legend" class="legend"></div>
+    </section>
+    <section class="card detail" aria-labelledby="detail-title" id="detail"></section>
+  </div>
+  <aside class="card footer-strip" id="pomodoro" hidden></aside>
+  <p class="source-note" id="provenance"></p>
+</main>
+<script id="snapshot" type="application/json">{"sample":{"today":"2030-04-07","lastDate":"2030-04-06","readAt":"示例","zone":"本地时间","firstDate":"2030-04-04","firstWeek":"2030-04-01","started":"04-06 08:00","days":{"2030-04-04":{"legacy":480,"focus":0,"pomodoroBreak":0,"rounds":0,"intervals":[],"recorded":0,"completed":2,"skipped":1,"hasSummary":true},"2030-04-05":{"legacy":0,"focus":0,"pomodoroBreak":0,"rounds":0,"intervals":[],"recorded":0,"completed":0,"skipped":2,"hasSummary":true},"2030-04-06":{"legacy":0,"focus":0,"pomodoroBreak":0,"rounds":0,"intervals":[{"status":"work","start":32400,"end":35400,"segments":[{"kind":"work","start":32400,"end":35400}],"counted":0,"note":"","mixed":false},{"status":"recorded","start":35400,"end":36120,"segments":[{"kind":"inferred","start":35400,"end":35520},{"kind":"recorded","start":35520,"end":36120}],"counted":720,"note":"休息全屏","mixed":true},{"status":"work","start":36120,"end":39840,"segments":[{"kind":"work","start":36120,"end":39840}],"counted":0,"note":"","mixed":false},{"status":"inferred","start":39840,"end":40560,"segments":[{"kind":"inferred","start":39840,"end":40560}],"counted":720,"note":"","mixed":false},{"status":"unknown","start":43200,"end":45060,"segments":[{"kind":"unknown","start":43200,"end":45060}],"counted":0,"note":"观测中断","mixed":false},{"status":"work","start":49500,"end":55080,"segments":[{"kind":"work","start":49500,"end":55080}],"counted":0,"note":"","mixed":false},{"status":"recorded","start":55080,"end":56640,"segments":[{"kind":"recorded","start":55080,"end":56640}],"counted":1560,"note":"人工确认","mixed":false}],"recorded":3000,"completed":2,"skipped":1,"hasSummary":true}}},"historical":{"today":"2030-04-07","lastDate":"2030-04-06","readAt":"示例","zone":"本地时间","firstDate":"2030-04-04","firstWeek":"2030-04-01","started":"04-07 08:00","days":{"2030-04-04":{"legacy":480,"focus":0,"pomodoroBreak":0,"rounds":0,"intervals":[],"recorded":0,"completed":2,"skipped":1,"hasSummary":true},"2030-04-05":{"legacy":0,"focus":0,"pomodoroBreak":0,"rounds":0,"intervals":[],"recorded":0,"completed":0,"skipped":2,"hasSummary":true},"2030-04-06":{"legacy":1080,"focus":0,"pomodoroBreak":0,"rounds":0,"intervals":[],"recorded":0,"completed":3,"skipped":2,"hasSummary":true}}}}</script>
+<script>
+const demos = JSON.parse(document.querySelector('#snapshot').textContent);
+const historicalOnly = new URLSearchParams(location.search).get('demo') === 'legacy';
+const snapshot = historicalOnly ? demos.historical : demos.sample;
+document.title += ' · 示例数据';
+const oneDay = 86400000;
+const weekday = ['周一','周二','周三','周四','周五','周六','周日'];
+const labels = {recorded:'已观察或人工确认', inferred:'键鼠推定休息', unknown:'时长待确认', work:'工作阶段'};
+const $ = id => document.getElementById(id);
+const ms = key => Date.parse(key + 'T00:00:00Z');
+const keyOf = date => new Date(date).toISOString().slice(0,10);
+const add = (key, n) => keyOf(ms(key) + oneDay * n);
+const weekStart = key => add(key, -((new Date(ms(key)).getUTCDay() + 6) % 7));
+const monthStart = key => key.slice(0,7) + '-01';
+const monthBy = (key, n) => {
+  const date = new Date(ms(monthStart(key)));
+  date.setUTCMonth(date.getUTCMonth() + n);
+  return keyOf(date);
+};
+const dateLabel = key => `${+key.slice(5,7)}月${+key.slice(8,10)}日`;
+const dayN = key => +key.slice(8,10);
+const timeText = (seconds, extended = false) => {
+  const whole = Math.max(0, Math.floor(seconds));
+  const hour = String(Math.floor(whole / 3600)).padStart(2,'0');
+  const minute = String(Math.floor(whole / 60) % 60).padStart(2,'0');
+  return hour + ':' + minute + (extended ? ':' + String(whole % 60).padStart(2,'0') : '');
+};
+const duration = value => {
+  const seconds = Math.floor(value);
+  const parts = [];
+  if (seconds >= 3600) parts.push(Math.floor(seconds / 3600) + ' 小时');
+  const minutes = Math.floor(seconds / 60) % 60;
+  if (minutes) parts.push(minutes + ' 分');
+  if (seconds % 60 || !parts.length) parts.push(seconds % 60 + ' 秒');
+  return parts.join(' ');
+};
+const days = (first, last) => Array.from({length:(ms(last) - ms(first)) / oneDay + 1}, (_, i) => add(first, i));
+const data = key => snapshot.days[key] ?? {};
+const intervals = key => data(key).intervals ?? [];
+const segments = key => intervals(key).flatMap(row => row.segments);
+const today = snapshot.today;
+const lastDate = snapshot.lastDate ?? today;
+const inScope = key => key >= snapshot.firstDate && key <= lastDate;
+let selected = lastDate;
+let anchor = lastDate;
+let view = 'week';
+let fullDay = false;
+
+function dateRange() {
+  if (view === 'day') return [anchor, anchor];
+  if (view === 'week') return [weekStart(anchor), add(weekStart(anchor), 6)];
+  return [monthStart(anchor), add(monthBy(anchor, 1), -1)];
+}
+function timeDomain(keys) {
+  if (fullDay) return [0,86400];
+  const observed = keys.flatMap(segments);
+  if (!observed.length) return [8*3600,22*3600];
+  const start = Math.min(...observed.map(segment => segment.start));
+  const end = Math.max(...observed.map(segment => segment.end));
+  const low = Math.max(0,Math.floor((start-600)/7200)*7200);
+  const high = Math.min(86400,Math.ceil((end+600)/7200)*7200);
+  return [low, Math.max(high,low+7200)];
+}
+function ticks([low, high], horizontal = false) {
+  const span = high-low;
+  const step = span <= 14400 ? 3600 : span <= 36000 ? 7200 : horizontal ? 14400 : 10800;
+  const values = [low];
+  for (let t=low+step;t<high;t+=step) values.push(t);
+  values.push(high);
+  return values;
+}
+function pct(value, [low, high]) {
+  return (value-low)/(high-low)*100;
+}
+function bars(items, domain, vertical) {
+  return items.map(({start, end, kind}) => {
+    const from = Math.max(0, pct(start, domain));
+    const to = Math.min(100, pct(end, domain));
+    if (from >= to) return '';
+    const position = vertical ? `top:${from}%;height:${to-from}%` : `left:${from}%;width:${to-from}%`;
+    return `<i class="${vertical?'bar ':''}${kind}" style="${position}" aria-hidden="true"></i>`;
+  }).join('');
+}
+function swatch(kind) { return `<i class="swatch ${kind}" aria-hidden="true"></i>`; }
+function rangeLabel(first,last) {
+  return first === last ? dateLabel(first) : `${dateLabel(first)} – ${dateLabel(last)}`;
+}
+function metric(label,value,note='') {
+  return `<div class="metric"><div class="metric-label">${label}</div><strong class="metric-value">${value}</strong>${note?`<div class="metric-note">${note}</div>`:''}</div>`;
+}
+function recordedLabel(key) {
+  return data(key).recorded > 0 ? duration(data(key).recorded) : '无记录';
+}
+function summarize(keys) {
+  return keys.reduce((aggregate, key) => {
+    for (const field of ['recorded','legacy','focus','pomodoroBreak','rounds']) aggregate[field] += data(key)[field] ?? 0;
+    return aggregate;
+  }, {recorded:0,legacy:0,focus:0,pomodoroBreak:0,rounds:0});
+}
+function timeline(key, domain) {
+  const items = segments(key);
+  if (!items.length) return '<p class="empty-note">当天没有可绘制的起止记录。</p>';
+  const mark = ticks(domain,true).map(t=>`<span style="left:${pct(t,domain)}%">${timeText(t)}</span>`).join('');
+  const tracks = [['工作阶段','work'],['休息','rest'],['待确认','unknown']].map(([label,kind])=>{
+    const entries = items.filter(entry => kind === 'rest' ? ['recorded','inferred'].includes(entry.kind) : entry.kind === kind);
+    return `<span>${label}</span><div class="day-track" aria-hidden="true">${bars(entries,domain,false)}</div>`;
+  }).join('');
+  return `<div class="day-axis">${tracks}<span></span><div class="ticks">${mark}</div></div>`;
+}
+function weekPlot(keys) {
+  const domain = timeDomain(keys);
+  const marks = ticks(domain);
+  const hasIntervals = keys.some(key => segments(key).length);
+  const guide = marks.map(t=>`<div class="guide" style="top:${pct(t,domain)}%"></div>`).join('');
+  const dayColumns = keys.map((key,index) => {
+    const isFuture = key > today;
+    const available = inScope(key);
+    const desc = isFuture ? '尚未到来' : available ? recordedLabel(key) : '本次范围外';
+    return `<button class="week-day${isFuture?' future':''}" data-date="${key}" ${available?'':'disabled'} aria-pressed="${key===selected}" aria-label="${dateLabel(key)}，${weekday[index]}，${desc}">
+      <span class="lane">${bars(segments(key),domain,true)}</span><span class="date-chip">${weekday[index]}<small>${dayN(key)}${key===today?'<span class="today-label"> · 今天</span>':''}</small></span>
+    </button>`;
+  }).join('');
+  const axis = marks.map(t=>`<span style="top:${pct(t,domain)}%">${timeText(t)}</span>`).join('');
+  return `<div class="chart-caption"><span>设备本地时间</span>${hasIntervals?`<button id="axis-toggle">${fullDay?'聚焦记录时段':'显示全天'}</button>`:''}</div>
+  <div class="week-chart${hasIntervals?'':' without-intervals'}"><div class="week-guides">${guide}</div>${dayColumns}<div class="time-axis" aria-hidden="true">${axis}</div>
+  ${hasIntervals?'':'<div class="chart-empty"><span>这三天没有带起止时间的记录</span></div>'}</div>`;
+}
+function historySummary(keys) {
+  const logged = keys.filter(key => data(key).hasSummary);
+  if (!logged.length) return '';
+  const maximum = Math.max(1,...logged.map(key => data(key).legacy));
+  const rows = logged.map(key => {
+    const {legacy,completed,skipped} = data(key);
+    return `<div class="summary-row"><span>${dateLabel(key)} · ${Math.floor(legacy/60)} 分</span>
+      <span class="estimate-track" aria-hidden="true"><i style="width:${legacy/maximum*100}%"></i></span>
+      <span>完成 ${completed} 次 · 跳过 ${skipped} 次</span></div>`;
+  }).join('');
+  return `<div class="summary"><h3>历史估算休息时长</h3>${rows}</div>`;
+}
+const restBins = [15,30,60,120];
+function level(seconds) {
+  if (!seconds) return '';
+  return ' level' + (1 + restBins.filter(minute => seconds >= minute * 60).length);
+}
+function monthPlot(first,last) {
+  const start = weekStart(first);
+  const end = add(weekStart(last),6);
+  const cells = days(start,end).map(key => {
+    if (key < first || key > last) return '<span aria-hidden="true"></span>';
+    const day = data(key);
+    const hasLegacy = day.hasSummary;
+    const isFuture = key > today;
+    const hint = day.recorded ? Math.floor(day.recorded/60)+' 分' : (hasLegacy ? '估算' : '');
+    const title = isFuture ? '尚未到来' : recordedLabel(key)+(hasLegacy?'，历史估算 '+duration(day.legacy):'');
+    return `<button data-date="${key}" ${inScope(key)?'':'disabled'} class="calendar-day${level(day.recorded)}${hasLegacy&&!day.recorded?' legacy-dot':''}${isFuture?' future':''}" aria-pressed="${key===selected}" aria-label="${dateLabel(key)}，${title}" title="${title}">${dayN(key)}<small>${hint||'&nbsp;'}</small></button>`;
+  }).join('');
+  return `<div class="calendar">${weekday.map(text=>`<span class="weekday">${text}</span>`).join('')}${cells}</div>`;
+}
+function detail() {
+  const key = selected;
+  const day = data(key);
+  const entries = intervals(key).filter(entry => entry.status !== 'work');
+  const date = weekday[(new Date(ms(key)).getUTCDay()+6)%7];
+  const items = entries.map(entry => {
+    const state = entry.status;
+    const kind = labels[state] ?? '未计入休息';
+    const evidence = [entry.note,entry.mixed?'含键鼠推定边界':''].filter(Boolean).join(' · ');
+    return `<div class="detail-row"><div><span class="kind">${swatch(state)}${kind}</span>
+      <time>${timeText(entry.start,true)} – ${timeText(entry.end,true)}</time></div>
+      <strong>${entry.counted ? duration(entry.counted) : (evidence || '未计入')}</strong></div>
+      ${entry.counted&&evidence?`<p class="range" style="margin:-4px 0 7px 15px">${evidence}</p>`:''}`;
+  }).join('');
+  const unknown = entries.some(row => row.status==='unknown');
+  let note = '';
+  if (key > today) note = '该日期尚未到来。';
+  else if (!entries.length && day.hasSummary) note = `这天保存了日汇总，逐段记录从 ${snapshot.started} 才开始。`;
+  else if (!entries.length) note = '这天没有保存逐段休息数据。';
+  else if (unknown) note = '灰色区间的记录止于观测中断，时长待确认。';
+  $('detail').innerHTML = `<div class="card-top"><div><h2 id="detail-title">${dateLabel(key)}明细</h2><p class="day-caption">${date}${key===today?' · 今天':''}</p></div></div>
+    <div class="day-brief">
+      <div class="day-stat"><div class="metric-label">已记录休息</div><b>${recordedLabel(key)}</b></div>
+      <div class="day-stat"><div class="metric-label">历史估算</div><b>${day.hasSummary ? (day.legacy ? duration(day.legacy) : '0 分') : '—'}</b></div>
+    </div>
+    ${day.hasSummary?`<p class="day-results">完成 ${day.completed} 次 · 跳过 ${day.skipped} 次</p>`:''}
+    ${view==='day'?'':`<h3>当日时间线</h3>${timeline(key,timeDomain([key]))}`}
+    <h3>休息区间 · ${entries.length} 条</h3>
+    ${items ? `<div class="detail-list">${items}</div>` : ''}
+    ${note?`<p class="detail-note">${note}</p>`:''}`;
+}
+function render() {
+  const [first,last] = dateRange();
+  const keys = days(first,last);
+  const sum = summarize(keys);
+  const work = keys.flatMap(segments).filter(segment => segment.kind === 'work').reduce((total, segment) => total + segment.end - segment.start, 0);
+  const titles = {day:'当日时间线',week:'每周时间线',month:'每月休息热力图'};
+  $('overview-title').textContent = titles[view];
+  $('range').textContent = view === 'month' ? `${first.slice(0,4)} 年 ${+first.slice(5,7)} 月 · 数据 ${rangeLabel(snapshot.firstDate,lastDate)}` : view==='week' ? `数据 ${rangeLabel(snapshot.firstDate,lastDate)}` : rangeLabel(first,last);
+  $('next').disabled = last >= lastDate;
+  const firstAvailable = view==='week' ? snapshot.firstWeek : view==='month' ? monthStart(snapshot.firstDate) : snapshot.firstDate;
+  $('prev').disabled = first <= firstAvailable;
+  document.querySelectorAll('[data-view]').forEach(button => button.setAttribute('aria-pressed',button.dataset.view===view));
+  $('metrics').innerHTML = metric('已记录休息',sum.recorded ? duration(sum.recorded) : '—',view==='month'?'热力图颜色口径':'含符合条件的推定休息')
+    + metric('工作阶段',work ? duration(work) : '—',work ? '工作计时区间' : '设备未保存历史区间')
+    + metric('历史估算',sum.legacy ? duration(sum.legacy) : '—','来自旧版日汇总');
+  $('plot').innerHTML = view==='week' ? weekPlot(keys)+historySummary(keys) : view==='month' ? monthPlot(first,last) :
+    `<div class="chart-caption"><span>设备本地时间</span>${segments(selected).length?`<button id="axis-toggle">${fullDay?'聚焦记录时段':'显示全天'}</button>`:''}</div>
+    <div class="solo">${timeline(selected,timeDomain(keys))}</div>`;
+  $('legend').classList.toggle('calendar-legend',view==='month');
+  $('legend').innerHTML = view==='month'
+    ? ['无记录','<15 分','15–29 分','30–59 分','60–119 分','≥120 分'].map((text,i)=>`<span>${swatch(i?'level'+i:'empty')}${text.replace('<','&lt;')}</span>`).join('')
+    : ['work','recorded','inferred','unknown'].map(kind=>`<span>${swatch(kind)}${labels[kind]}</span>`).join('') + `<span>${swatch('empty')}无区间记录</span>`;
+  detail();
+  const pomodoro = $('pomodoro');
+  pomodoro.hidden = !(sum.focus || sum.pomodoroBreak || sum.rounds);
+  if (!pomodoro.hidden) pomodoro.innerHTML = `<b>番茄钟</b><span>专注 ${duration(sum.focus)} · ${sum.rounds} 轮 · 休息估算 ${duration(sum.pomodoroBreak)}</span>`;
+}
+function shift(amount) {
+  const candidate = view==='month' ? monthBy(anchor,amount) : add(anchor, amount*(view==='week'?7:1));
+  if ((view==='week'?weekStart(candidate):candidate) > lastDate) return;
+  anchor = candidate;
+  const [from,to] = dateRange();
+  if (lastDate >= from && lastDate <= to) selected=lastDate;
+  else selected=days(from,to).reverse().find(key=>inScope(key))||from;
+  render();
+}
+$('source').textContent = `示例数据`;
+$('provenance').textContent = `示例日期 ${rangeLabel(snapshot.firstDate,lastDate)}。逐段记录自 ${snapshot.started} 开始。时间均为 ${snapshot.zone}。`;
+document.querySelectorAll('[data-view]').forEach(button=>button.addEventListener('click',()=>{
+  view=button.dataset.view;
+  anchor=selected;
+  render();
+}));
+$('today').addEventListener('click',()=>{selected=anchor=lastDate;render();});
+$('prev').addEventListener('click',()=>shift(-1));
+$('next').addEventListener('click',()=>shift(1));
+$('plot').addEventListener('click',event=>{
+  if (event.target.closest('#axis-toggle')) {fullDay=!fullDay;render();$('axis-toggle').focus();return;}
+  const button=event.target.closest('[data-date]');
+  if (!button) return;
+  selected=button.dataset.date;
+  render();
+  document.querySelector(`[data-date="${selected}"]`)?.focus();
+});
+render();
+</script>
+</body>
+</html>

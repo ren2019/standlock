@@ -25,7 +25,12 @@ struct SettingsDetail: View {
         case .detection: DetectionSettingsView()
         case .pomodoro: PomodoroSettingsView()
         case .permissions: PermissionsView()
-        case .statistics: StatisticsView()
+        case .statistics:
+#if STANDLOCK_STATISTICS_PROTOTYPE
+            StatisticsPrototypeView()
+#else
+            StatisticsView()
+#endif
         case .troubleshooting: TroubleshootingView()
         case .about: AboutView(updater: updater)
         }
