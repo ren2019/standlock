@@ -809,8 +809,8 @@ final class AppCoordinator: ObservableObject {
         refreshQuickActions()
     }
 
-    func beginRoundInteraction(target: UUID) -> (() -> Void)? {
-        guard let coordinator, let id = coordinator.beginRoundInteraction(target: target) else { return nil }
+    func beginRoundInteraction(target: UUID, at pressedAt: Date) -> (() -> Void)? {
+        guard let coordinator, let id = coordinator.beginRoundInteraction(target: target, at: pressedAt) else { return nil }
         return { [weak coordinator] in coordinator?.finishRoundInteraction(id) }
     }
 

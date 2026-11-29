@@ -199,7 +199,8 @@ public final class BreakCoordinator {
     private var inputMonitoringAvailable = false
     private var restObserverConfigured = false
     private var sawSharingDeferral = false
-    private var priorDayRound: (id: UUID, capAvailable: Bool)?
+    private var priorDayRound: (id: UUID, day: Date, capAvailable: Bool)?
+    private var rolloverWaitingForCandidate: Date?
     public var onStatisticsUpdated: ((BreakStatistics) -> Void)?
     public var onRestInputBoundary: (() -> Void)?
     public var onRestInterval: ((RestInterval) -> Void)?
@@ -405,16 +406,17 @@ public final class BreakCoordinator {
     /// Rolls the daily counters over when the calendar day has changed. Safe to call often --
     /// it is a no-op while the recorded day is still the current one.
     public func refreshDailyRollover(now: Date = Date()) {
+        let dayStart = Calendar.current.startOfDay(for: now)
+        let carriesCandidate = restObservation?.candidate.map {
+            $0.at < dayStart && Calendar.current.isDate($0.at, inSameDayAs: statistics.date)
+        } == true && pendingBreakScheduleID != nil && pendingBreakDate.map { $0 > now } == true
         let pendingAtBoundary = idleReturnProposal != nil || roundInteraction != nil
             || (restObserverConfigured && pendingBreakScheduleID != nil && pendingBreakDate.map { $0 <= now } == true)
         guard rolloverIfNeeded(now: now) else { return }
-        // Re-arm on every rollover: a schedule that exhausted its daily cap left no timer
-        // behind, and a timer armed before midnight was computed from the old day's cycle
-        // index -- the new day's first break must come from index 0 (scheduleNextBreak
-        // cancels any pending timer itself). Nothing may be armed behind a locked or
-        // sleeping screen, while paused the timer holds the resume task, and re-arming
-        // during a deferral would cancel the poll loop and lose the deferred break.
-        if !pendingAtBoundary && !isPaused && !isSuspended && !isDeferringBreak && !isStartingBreakEarly && currentBreak == nil {
+        guard !isPaused, !isSuspended, !isDeferringBreak, !isStartingBreakEarly, currentBreak == nil else { return }
+        if carriesCandidate {
+            rolloverWaitingForCandidate = now
+        } else if !pendingAtBoundary {
             scheduleNextBreak(now: now)
         }
     }
@@ -423,9 +425,8 @@ public final class BreakCoordinator {
     private func rolloverIfNeeded(now: Date = Date()) -> Bool {
         let retiringDate = statistics.date
         guard statistics.resetDailyIfNeeded(currentDate: now) else { return false }
-        if let round = ordinaryRound, Calendar.current.isDate(round.dueAt, inSameDayAs: retiringDate),
-           let schedule = activeSchedules.first(where: { $0.id == round.scheduleID }) {
-            priorDayRound = (round.id, !isCapReached(schedule))
+        if let round = ordinaryRound, let schedule = activeSchedules.first(where: { $0.id == round.scheduleID }) {
+            priorDayRound = (round.id, retiringDate, !isCapReached(schedule))
         }
         statistics.resetWeeklyIfNeeded(currentDate: now)
         dailyBreakCounts.removeAll()
@@ -468,6 +469,8 @@ public final class BreakCoordinator {
         }
         presence.invalidateInput(through: now)
         interruptRestObservation(at: now)
+        let confirmedReturn = idleReturnProposal
+        clearIdleReturnProposal()
         suspensions.insert(reason)
 
         flexibleWorkStarted = false
@@ -479,6 +482,10 @@ public final class BreakCoordinator {
         }
         suspendedAt = suspendedAt ?? now
         cancelAndDismissIfShowing(now: now)
+        if let confirmedReturn {
+            settleIdleRound(confirmedReturn.round, schedule: confirmedReturn.schedule, at: confirmedReturn.at,
+                            returnAt: confirmedReturn.at, observation: confirmedReturn.observation)
+        }
         if usesFlexibleWork && pomodoro == nil { eventContinuation.yield(.scheduleIdle) }
     }
 
@@ -947,6 +954,7 @@ public final class BreakCoordinator {
     /// concludes the poll that was waiting on it.
     private func clearPendingBreak() {
         roundInteraction = nil
+        rolloverWaitingForCandidate = nil
         finishIdleReturnWithoutCredit()
         if let delayed = returnAfterDue, delayed.roundID == ordinaryRound?.id {
             recordQuietInterval(delayed.observation, until: delayed.at, evidence: .inputEstimate, owner: ordinaryRound)
@@ -1095,7 +1103,7 @@ public final class BreakCoordinator {
         guard !Task.isCancelled, pendingBreakDate == date, ordinaryRound?.id == round.id,
               let schedule = activeSchedules.first(where: { $0.id == round.scheduleID }) else { return }
         if roundInteraction?.roundID == round.id {
-            roundInteraction?.reminder = .init(dueAt: date, context: context, processingAt: now)
+            roundInteraction?.reminder = .init(dueAt: date, processingAt: now)
             return
         }
         await triggerBreak(for: .schedule(schedule, slot: date), context: context, dueAt: date, processingAt: now)
@@ -1151,6 +1159,7 @@ public final class BreakCoordinator {
                         self.eventContinuation.yield(.breakDeferred(reason, nextAttempt: Date().addingTimeInterval(self.deferralPollingInterval)))
                         continue
                     }
+                    if schedule != nil, self.roundInteraction != nil { continue }
                     let skip = schedule == nil
                         ? self.shouldSkipAfterDeferral(reason: deferral)
                         : self.sawSharingDeferral && self.preferences.screenSharingPostDeferral == .skipBreak
@@ -1158,6 +1167,7 @@ public final class BreakCoordinator {
                         if schedule != nil {
                             await self.waitForRestInput(at: Date())
                             guard !Task.isCancelled else { return }
+                            if self.roundInteraction != nil { continue }
                         }
                         if let schedule { self.cycleIndices[schedule.id, default: 0] += 1 }
                         self.clearPendingBreak()
@@ -1623,9 +1633,9 @@ extension BreakCoordinator {
     }
 
     /// Keep the displayed round eligible for an explicit action for the lifetime of the control's press.
-    public func beginRoundInteraction(target: UUID) -> UUID? {
+    public func beginRoundInteraction(target: UUID, at pressedAt: Date) -> UUID? {
         guard pendingBreakTarget == target, roundInteraction == nil else { return nil }
-        let interaction = RestRoundInteraction(roundID: target)
+        let interaction = RestRoundInteraction(roundID: target, pressedAt: pressedAt)
         roundInteraction = interaction
         return interaction.id
     }
@@ -1635,18 +1645,25 @@ extension BreakCoordinator {
         roundInteraction = nil
         settleProposedIdleReturn(roundID: interaction.roundID)
         guard let reminder = interaction.reminder, ordinaryRound?.id == interaction.roundID,
-              pendingBreakDate == reminder.dueAt, !isStartingBreakEarly else { return }
+              pendingBreakDate == reminder.dueAt, !isStartingBreakEarly else {
+            resumeRolloverAfterCandidate()
+            return
+        }
+        rolloverWaitingForCandidate = nil
         breakTimer = Task { [weak self] in
             guard let self else { return }
             await self.waitForRestInput(at: reminder.dueAt)
             guard !Task.isCancelled, self.ordinaryRound?.id == interaction.roundID else { return }
-            await self.scheduledBreakDue(at: reminder.dueAt, context: reminder.context,
+            let context = await self.detector.currentContext()
+            guard !Task.isCancelled, self.ordinaryRound?.id == interaction.roundID else { return }
+            await self.scheduledBreakDue(at: reminder.dueAt, context: context,
                                          processingAt: max(reminder.processingAt, Date()))
         }
     }
 
     public func observeRestInput(_ event: RestInputEvent) {
         restObserverConfigured = true
+        defer { resumeRolloverAfterCandidate() }
         switch event {
         case .available(let at):
             guard !inputMonitoringAvailable else { return }
@@ -1671,6 +1688,13 @@ extension BreakCoordinator {
             }
             observeRestReturn(earliest: earliest, latest: latest)
         }
+    }
+
+    private func resumeRolloverAfterCandidate() {
+        guard let rollover = rolloverWaitingForCandidate, restObservation?.candidate == nil,
+              idleReturnProposal == nil, roundInteraction == nil else { return }
+        rolloverWaitingForCandidate = nil
+        scheduleNextBreak(now: rollover)
     }
 
     private func beginRestObservation(at date: Date) {
@@ -1815,10 +1839,12 @@ extension BreakCoordinator {
         let delayed = returnAfterDue.flatMap { $0.roundID == ordinaryRound?.id ? $0 : nil }
         let observation = idleReturnProposal?.observation ?? delayed?.observation ?? restObservation
         let confirmedAt = idleReturnProposal?.at ?? delayed?.at ?? date
+        let pressedAt = roundInteraction.flatMap { $0.roundID == ordinaryRound?.id ? $0.pressedAt : nil } ?? date
         clearIdleReturnProposal()
         returnAfterDue = nil
         if let observation {
-            recordQuietInterval(observation, until: min(confirmedAt, date), evidence: .explicitAction, outcome: outcome)
+            recordQuietInterval(observation, until: min(confirmedAt, pressedAt, date),
+                                evidence: .explicitAction, outcome: outcome)
         }
         presence.record(.present(at: date, evidence: .explicitAction))
         beginRestObservation(at: max(date, restObservation?.quietSince ?? date))
@@ -1827,7 +1853,9 @@ extension BreakCoordinator {
     private func canSettle(_ round: ScheduledRestRound, schedule: Schedule, at date: Date) -> Bool {
         guard schedule.isEnabled, isWithinWorkWindow(schedule, at: date) else { return false }
         if Calendar.current.isDate(date, inSameDayAs: statistics.date) { return !isCapReached(schedule) }
-        if priorDayRound?.id == round.id { return priorDayRound?.capAvailable == true }
+        if let prior = priorDayRound, prior.id == round.id, Calendar.current.isDate(date, inSameDayAs: prior.day) {
+            return prior.capAvailable
+        }
         return !isCapReached(schedule)
     }
 
@@ -1874,8 +1902,10 @@ extension BreakCoordinator {
         }
         if let returnAt {
             if let interval { onRestInterval?(interval) }
-            flexibleWorkStarted = usesFlexibleWork
-            scheduleAfterRestReturn(at: returnAt)
+            if !isSuspended {
+                flexibleWorkStarted = usesFlexibleWork
+                scheduleAfterRestReturn(at: returnAt)
+            }
             onEnforcementStateChanged?()
         } else {
             beginWaitingForRestReturn(round, completedAt: date, pendingInterval: interval)

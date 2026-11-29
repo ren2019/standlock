@@ -23,8 +23,8 @@ struct MenuBarRoundButton: View {
             .modifier(MenuBarPillAppearance())
             .accessibilityHidden(true)
             .overlay {
-                RoundButtonControl(title: label, begin: {
-                    round.flatMap { coordinator.beginRoundInteraction(target: $0) }
+                RoundButtonControl(title: label, begin: { pressedAt in
+                    round.flatMap { coordinator.beginRoundInteraction(target: $0, at: pressedAt) }
                 }, activate: {
                     if let round { action(round) }
                 })
@@ -36,7 +36,7 @@ private struct RoundButtonControl: NSViewRepresentable {
     @Environment(\.isEnabled) private var isEnabled
 
     let title: String
-    let begin: () -> (() -> Void)?
+    let begin: (Date) -> (() -> Void)?
     let activate: () -> Void
 
     func makeNSView(context: Context) -> RoundTrackingButton {
@@ -57,7 +57,7 @@ private struct RoundButtonControl: NSViewRepresentable {
 }
 
 private final class RoundTrackingButton: NSButton {
-    var begin: (() -> (() -> Void)?)?
+    var begin: ((Date) -> (() -> Void)?)?
     var activate: (() -> Void)?
     private var pressedAction: (() -> Void)?
 
@@ -67,7 +67,10 @@ private final class RoundTrackingButton: NSButton {
 
     override func mouseDown(with event: NSEvent) {
         guard isEnabled else { return }
-        let finish = begin?()
+        let now = Date()
+        let uptime = Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / 1_000_000_000
+        let pressedAt = event.timestamp > 0 ? now.addingTimeInterval(min(0, event.timestamp - uptime)) : now
+        let finish = begin?(pressedAt)
         pressedAction = activate
         defer {
             pressedAction = nil

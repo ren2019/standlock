@@ -12,12 +12,12 @@ struct ScheduledRestRound {
 struct RestRoundInteraction {
     struct Reminder {
         let dueAt: Date
-        let context: DetectionContext
         let processingAt: Date
     }
 
     let id = UUID()
     let roundID: UUID
+    let pressedAt: Date
     var reminder: Reminder?
 }
 
