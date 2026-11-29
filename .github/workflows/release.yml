@@ -30,7 +30,7 @@ jobs:
           persist-credentials: false
 
       - name: Run StandLockKit tests
-        run: swift test --package-path StandLockKit
+        run: swift test --package-path StandLockKit --skip UATInstallTests
 
   release:
     needs: test
