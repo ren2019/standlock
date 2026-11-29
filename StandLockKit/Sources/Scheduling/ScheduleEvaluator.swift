@@ -5,7 +5,10 @@ public struct ScheduleEvaluator: SchedulingEngine, Sendable {
     public init() {}
 
     public func isWithinActiveWindow(_ schedule: Schedule, at date: Date) -> Bool {
-        let calendar = Calendar.current
+        Self.isWithinActiveWindow(schedule, at: date, calendar: .current)
+    }
+
+    public static func isWithinActiveWindow(_ schedule: Schedule, at date: Date, calendar: Calendar) -> Bool {
         let weekdayComponent = calendar.component(.weekday, from: date)
         guard let weekday = Weekday(rawValue: weekdayComponent),
               schedule.days.activeDays.contains(weekday) else {

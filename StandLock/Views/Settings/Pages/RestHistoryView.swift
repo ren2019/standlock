@@ -93,7 +93,7 @@ struct RestHistoryView: View {
     }
 }
 
-private struct RestIntervalEditor: View {
+struct RestIntervalEditor: View {
     private enum Source: Hashable {
         case original, corrected, excluded
     }
@@ -196,7 +196,7 @@ private struct RestIntervalEditor: View {
     }
 }
 
-private extension RestInterval.Evidence {
+extension RestInterval.Evidence {
     var label: LocalizedStringKey {
         switch self {
         case .inputEstimate: "Estimated from input"

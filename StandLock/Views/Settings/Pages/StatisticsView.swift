@@ -4,75 +4,48 @@ import StandLockCore
 struct StatisticsView: View {
     @EnvironmentObject private var coordinator: AppCoordinator
     @Environment(\.locale) private var locale
-    @State private var selectedPeriod: StatsPeriod = .month
-    @State private var cachedHeatmap: HeatmapData?
-    @State private var cachedStats: AggregateStats = .empty
-    @State private var cachedIntervals: [RestInterval] = []
+    @State private var period: StatsPeriod = .week
+    @State private var anchors: [StatsPeriod: Date] = [:]
+    @State private var retainedDay: Date?
+    @State private var now = Date()
+    @State private var displayAllDay = false
+    @State private var yearHeatmap: HeatmapData?
+
+    private var calendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .autoupdatingCurrent
+        calendar.locale = locale
+        return calendar
+    }
 
     var body: some View {
         SettingsPageLayout(title: Text("Statistics"), accessory: { periodPicker }) {
-            metricsGrid
-            if !cachedStats.pomodoro.isEmpty {
-                PomodoroStatsCard(tallies: cachedStats.pomodoro, formattedTime: formattedTime)
+            if period == .year {
+                yearContent
+            } else {
+                timelineContent
             }
-            Group {
-                switch selectedPeriod {
-                case .today:
-                    EmptyView()
-                case .week:
-                    WeekCardsView(history: coordinator.breakHistory,
-                                  activeDays: cachedStats.activeDays)
-                case .month:
-                    MonthCalendarView(history: coordinator.breakHistory,
-                                      activeDays: cachedStats.activeDays)
-                case .year:
-                    if let heatmap = cachedHeatmap {
-                        YearHeatmapView(data: heatmap,
-                                        activeDays: cachedStats.activeDays)
-                    }
-                }
-            }
-            .animation(.easeInOut(duration: 0.25), value: selectedPeriod)
-            RestHistoryView(intervals: cachedIntervals)
         }
-        .onAppear { rebuildCache() }
-        .onChange(of: coordinator.breakHistory.revision) { _ in rebuildCache() }
-        .onChange(of: selectedPeriod) { _ in rebuildCache() }
-        .task { await rebuildAtDayBoundary() }
-    }
-
-    /// Both caches are windowed on "now", so they go stale if the panel stays open across
-    /// midnight -- nothing else invalidates them until the next break is recorded.
-    private func rebuildAtDayBoundary() async {
-        let calendar = Calendar.current
-        let midnight = DateComponents(hour: 0, minute: 0, second: 0)
-
-        while !Task.isCancelled {
-            let now = Date()
-            guard let nextDay = calendar.nextDate(after: now, matching: midnight,
-                                                  matchingPolicy: .nextTime) else { return }
-            try? await Task.sleep(for: .seconds(nextDay.timeIntervalSince(now) + 1))
-            guard !Task.isCancelled else { return }
-            rebuildCache()
+        .onAppear { refreshClock() }
+        .onReceive(Timer.publish(every: 15, on: .main, in: .common).autoconnect()) { date in
+            if period == .year, calendar.isDate(date, inSameDayAs: now) { return }
+            refreshClock(to: date)
         }
-    }
-
-    private func rebuildCache() {
-        let now = Date()
-        // Only the year tab renders the heatmap and building it walks 365 days. The previous
-        // one is left in place rather than cleared so returning to the tab has nothing to
-        // re-render from empty.
-        if selectedPeriod == .year {
-            cachedHeatmap = HeatmapData(history: coordinator.breakHistory, referenceDate: now, locale: locale)
+        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in
+            refreshClock()
         }
-        cachedStats = coordinator.breakHistory.aggregateStats(for: selectedPeriod, referenceDate: now)
-        cachedIntervals = coordinator.breakHistory.restIntervals(for: selectedPeriod, referenceDate: now)
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            refreshClock()
+        }
+        .onChange(of: coordinator.breakHistory.revision) { _ in refreshClock() }
+        .onChange(of: locale) { _ in refreshClock() }
     }
 
     private var periodPicker: some View {
-        Picker("Period", selection: $selectedPeriod) {
-            ForEach(StatsPeriod.allCases) { period in
-                Text(LocalizedStringKey(period.rawValue)).tag(period)
+        Picker("Period", selection: Binding(get: { period }, set: { selectPeriod($0) })) {
+            ForEach(StatsPeriod.allCases) { item in
+                Text(item == .today ? LocalizedStringKey("Day") : LocalizedStringKey(item.rawValue))
+                    .tag(item)
             }
         }
         .pickerStyle(.segmented)
@@ -80,8 +53,104 @@ struct StatisticsView: View {
         .fixedSize()
     }
 
-    private var metricsGrid: some View {
-        let s = cachedStats
+    private var timelineContent: some View {
+        let timeline = statistics(for: period, anchor: anchors[period] ?? now)
+        let selected = timeline.selection(retaining: retainedDay)
+        let selection = Binding(get: { selected }, set: { retainedDay = $0 })
+
+        return VStack(alignment: .leading, spacing: 12) {
+            if let day = timeline.days.first(where: { $0.date == selected }) {
+                let overview = StatisticsOverviewView(
+                    timeline: timeline, period: period, now: now, calendar: calendar, selection: selection,
+                    displayAllDay: $displayAllDay, onNavigate: navigate, onCurrent: showCurrent
+                )
+                let details = StatisticsDayDetailView(
+                    day: day, calendar: calendar, displayAllDay: displayAllDay, showsTimeline: period != .today
+                )
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: 12) {
+                        overview.frame(minWidth: 455, maxWidth: .infinity)
+                        details.frame(width: 285)
+                    }
+                    VStack(alignment: .leading, spacing: 12) {
+                        overview
+                        details
+                    }
+                }
+            }
+            if !timeline.aggregate.pomodoro.isEmpty || timeline.aggregate.pomodoroEstimatedBreakTime > 0 {
+                PomodoroStatsCard(tallies: timeline.aggregate.pomodoro, formattedTime: formattedTime)
+                if timeline.aggregate.pomodoroEstimatedBreakTime > 0 {
+                    estimateRow("Pomodoro break estimate", seconds: timeline.aggregate.pomodoroEstimatedBreakTime)
+                }
+            }
+        }
+        .frame(maxWidth: 1_128, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var yearContent: some View {
+        let stats = coordinator.breakHistory.aggregateStats(for: .year, referenceDate: now)
+        yearMetrics(stats)
+        if !stats.pomodoro.isEmpty {
+            PomodoroStatsCard(tallies: stats.pomodoro, formattedTime: formattedTime)
+        }
+        if let yearHeatmap {
+            YearHeatmapView(data: yearHeatmap, activeDays: stats.activeDays)
+        }
+        RestHistoryView(intervals: coordinator.breakHistory.restIntervals(for: .year, referenceDate: now))
+    }
+
+    private func statistics(for period: StatsPeriod, anchor: Date) -> StatisticsTimeline {
+        StatisticsTimeline(
+            history: coordinator.statisticsHistory(at: now), period: period, anchor: anchor, now: now, calendar: calendar
+        )
+    }
+
+    private func selectPeriod(_ next: StatsPeriod) {
+        guard next != period else { return }
+        let previous = period == .year ? retainedDay : statistics(for: period, anchor: anchors[period] ?? now)
+            .selection(retaining: retainedDay)
+        period = next
+        guard next != .year else {
+            retainedDay = previous
+            refreshClock()
+            return
+        }
+
+        if next == .today {
+            anchors[next] = previous
+            retainedDay = previous
+        } else {
+            let destination = statistics(for: next, anchor: anchors[next] ?? now)
+            retainedDay = destination.calendarRange.end <= now ? destination.selection(retaining: previous) : nil
+        }
+    }
+
+    private func navigate(to anchor: Date) {
+        let destination = statistics(for: period, anchor: anchor)
+        if period != .today, destination.calendarRange.end > now {
+            showCurrent()
+        } else {
+            let previous = statistics(for: period, anchor: anchors[period] ?? now).selection(retaining: retainedDay)
+            anchors[period] = anchor
+            retainedDay = destination.selection(retaining: previous)
+        }
+    }
+
+    private func showCurrent() {
+        anchors[period] = nil
+        retainedDay = nil
+    }
+
+    private func refreshClock(to date: Date = Date()) {
+        now = date
+        if period == .year {
+            yearHeatmap = HeatmapData(history: coordinator.breakHistory, referenceDate: date, locale: locale)
+        }
+    }
+
+    private func yearMetrics(_ s: AggregateStats) -> some View {
         return VStack(spacing: 8) {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3), spacing: 12) {
                 StatCard(icon: "checkmark.circle", label: "Completed", value: "\(s.totalCompleted)", color: .green)
@@ -288,166 +357,6 @@ private struct YearHeatmapView: View {
             }
             Text("More").font(.system(size: 10)).foregroundStyle(.secondary)
         }
-    }
-}
-
-// MARK: - Month Calendar View
-
-private struct MonthCalendarView: View {
-    let history: BreakHistory
-    @Environment(\.locale) private var locale
-    let activeDays: Int
-
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 4), count: 7)
-
-    var body: some View {
-        let calendar = Calendar.current
-        let now = Date()
-        let components = calendar.dateComponents([.year, .month], from: now)
-        let monthStart = calendar.date(from: components)!
-        let daysInMonth = calendar.range(of: .day, in: .month, for: monthStart)!.count
-        let firstWeekday = calendar.component(.weekday, from: monthStart)
-        let offset = (firstWeekday + 5) % 7
-        let todayKey = DailyBreakRecord.dateKey(from: now)
-        let maxCount = maxBreakCount(calendar: calendar, monthStart: monthStart, daysInMonth: daysInMonth)
-
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(monthYearString(from: now)).font(.subheadline).fontWeight(.semibold)
-                Spacer()
-                Text("\(activeDays) days with breaks")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-
-            LazyVGrid(columns: columns, spacing: 4) {
-                ForEach(WeekdaySymbols(locale: locale).mondayFirst, id: \.self) { name in
-                    Text(name)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                }
-
-                // Negative IDs keep leading blanks from colliding with the 1...daysInMonth cells
-                // that share this grid's ID space.
-                ForEach(-offset..<0, id: \.self) { _ in
-                    Color.clear.frame(height: 44)
-                }
-
-                ForEach(1...daysInMonth, id: \.self) { day in
-                    let date = calendar.date(byAdding: .day, value: day - 1, to: monthStart)!
-                    let key = DailyBreakRecord.dateKey(from: date)
-                    let count = history.record(for: key)?.breaksCompleted ?? 0
-                    let isToday = key == todayKey
-
-                    VStack(spacing: 2) {
-                        Text("\(day)").font(.caption)
-                        if count > 0 {
-                            Text("\(count)").font(.caption2).foregroundStyle(.secondary)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6)
-                            .fill(heatmapColor(count: count, maxCount: maxCount))
-                    )
-                    .overlay {
-                        if isToday {
-                            RoundedRectangle(cornerRadius: 6)
-                                .stroke(Color.accentColor, lineWidth: 1.5)
-                        }
-                    }
-                }
-            }
-        }
-        .padding(16)
-        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 10))
-        .transition(.opacity.combined(with: .scale(scale: 0.98)))
-    }
-
-    private func maxBreakCount(calendar: Calendar, monthStart: Date, daysInMonth: Int) -> Int {
-        var result = 0
-        for day in 0..<daysInMonth {
-            let date = calendar.date(byAdding: .day, value: day, to: monthStart)!
-            let count = history.record(for: DailyBreakRecord.dateKey(from: date))?.breaksCompleted ?? 0
-            if count > result { result = count }
-        }
-        return result
-    }
-
-    private func monthYearString(from date: Date) -> String {
-        date.formatted(.dateTime.month(.wide).year().locale(locale))
-    }
-}
-
-// MARK: - Week Calendar View
-
-private struct WeekCardsView: View {
-    @Environment(\.locale) private var locale
-    let history: BreakHistory
-    let activeDays: Int
-
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 4), count: 7)
-
-    var body: some View {
-        let calendar = Calendar.current
-        let now = Date()
-        let todayWeekday = calendar.component(.weekday, from: now)
-        let daysFromMonday = (todayWeekday - 2 + 7) % 7
-        let monday = calendar.date(byAdding: .day, value: -daysFromMonday,
-                                   to: calendar.startOfDay(for: now))!
-        let todayKey = DailyBreakRecord.dateKey(from: now)
-
-        let weekDates: [(day: Int, key: String, count: Int)] = (0..<7).map { i in
-            let date = calendar.date(byAdding: .day, value: i, to: monday)!
-            let key = DailyBreakRecord.dateKey(from: date)
-            let count = history.record(for: key)?.breaksCompleted ?? 0
-            return (day: calendar.component(.day, from: date), key: key, count: count)
-        }
-        let maxCount = weekDates.map(\.count).max() ?? 0
-
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("This Week").font(.subheadline).fontWeight(.semibold)
-                Spacer()
-                Text("\(activeDays) days with breaks")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-
-            LazyVGrid(columns: columns, spacing: 4) {
-                ForEach(WeekdaySymbols(locale: locale).mondayFirst, id: \.self) { name in
-                    Text(name)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                }
-
-                ForEach(0..<7, id: \.self) { i in
-                    let entry = weekDates[i]
-                    let isToday = entry.key == todayKey
-
-                    VStack(spacing: 2) {
-                        Text("\(entry.day)").font(.caption)
-                        if entry.count > 0 {
-                            Text("\(entry.count)").font(.caption2).foregroundStyle(.secondary)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6)
-                            .fill(heatmapColor(count: entry.count, maxCount: maxCount))
-                    )
-                    .overlay {
-                        if isToday {
-                            RoundedRectangle(cornerRadius: 6)
-                                .stroke(Color.accentColor, lineWidth: 1.5)
-                        }
-                    }
-                }
-            }
-        }
-        .padding(16)
-        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 10))
-        .transition(.opacity.combined(with: .scale(scale: 0.98)))
     }
 }
 
