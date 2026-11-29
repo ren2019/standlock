@@ -12,12 +12,12 @@ on:
         type: boolean
         default: true
       marketing_version:
-        description: Marketing version
+        description: Marketing version for the signed build
         required: true
         default: "0.18.0"
         type: string
       build_number:
-        description: Build number
+        description: Build number for the signed build
         required: true
         default: "35"
         type: string
@@ -66,9 +66,6 @@ jobs:
 
       - name: Build the unsigned preview
         if: github.event_name == 'workflow_dispatch'
-        env:
-          VERSION: ${{ inputs.marketing_version }}
-          BUILD_NUMBER: ${{ inputs.build_number }}
         run: |
           xcodebuild build \
             -project StandLock.xcodeproj \
@@ -77,13 +74,15 @@ jobs:
             -destination 'generic/platform=macOS' \
             -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             ARCHS=arm64 \
-            MARKETING_VERSION="$VERSION" \
-            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
             CODE_SIGNING_ALLOWED=NO
 
       - name: Package the Release app
         if: github.event_name == 'workflow_dispatch'
-        run: ditto -c -k --keepParent "$RUNNER_TEMP/DerivedData/Build/Products/Release/StandLock.app" "$RUNNER_TEMP/StandLock.zip"
+        run: |
+          APP="$RUNNER_TEMP/DerivedData/Build/Products/Release/StandLock.app"
+          /usr/libexec/PlistBuddy -c "Add :StandLockPreviewCommit string $GITHUB_SHA" "$APP/Contents/Info.plist"
+          ditto -c -k --keepParent "$APP" "$RUNNER_TEMP/StandLock.zip"
 
       - name: Upload the Release app artifact
         if: github.event_name == 'workflow_dispatch'
