@@ -182,6 +182,42 @@ struct StatisticsTimelineTests {
         #expect(during.days[4].monthStatus == .zero)
     }
 
+    @Test(arguments: [false, true])
+    func pomodoroOutcomesDoNotDisplaceTheLatestOrdinaryDay(deferred: Bool) {
+        var history = BreakHistory()
+        let wednesday = instant("2025-06-04T00:00:00Z")
+        let thursday = instant("2025-06-05T00:00:00Z")
+        let now = thursday + 12 * 3600
+        history.recordInterval(inferred(wednesday + 9 * 3600, wednesday + 9 * 3600 + 300))
+        let tallies = PomodoroTallies(focusSeconds: 1500, rounds: 1)
+        var record = DailyBreakRecord(dateKey: "2025-06-05", breaksCompleted: deferred ? 0 : 1,
+                                      hadActiveSchedule: true, pomodoroTallies: tallies)
+        record.breaksDeferred = deferred ? 1 : nil
+        record.pomodoroBreakSeconds = deferred ? nil : 300
+        history.upsert(record)
+
+        let timeline = StatisticsTimeline(history: history, period: .week, anchor: now, now: now, calendar: calendar())
+        #expect(timeline.selection() == wednesday)
+        #expect(timeline.selection(retaining: thursday) == thursday)
+        #expect(!timeline.days[3].hasOrdinarySummary)
+        #expect(timeline.aggregate.totalCompleted == (deferred ? 0 : 1))
+        #expect(timeline.aggregate.pomodoro == tallies)
+        #expect(timeline.aggregate.pomodoroEstimatedBreakTime == (deferred ? 0 : 300))
+
+        record.totalBreakDuration = 600
+        history.upsert(record)
+        let withEstimate = StatisticsTimeline(history: history, period: .week, anchor: now, now: now, calendar: calendar())
+        #expect(withEstimate.selection() == thursday)
+        #expect(withEstimate.days[3].hasOrdinarySummary)
+
+        record.totalBreakDuration = 0
+        history.upsert(record)
+        history.recordWorkInterval(WorkInterval(start: now - 600, knownThrough: now - 60, isOpen: false))
+        let withWork = StatisticsTimeline(history: history, period: .week, anchor: now, now: now, calendar: calendar())
+        #expect(withWork.selection() == thursday)
+        #expect(!withWork.days[3].hasOrdinarySummary)
+    }
+
     @Test func midnightSeparatesDatesAndTheSavedDayKeyStaysPutAfterTimeZoneChange() throws {
         var history = BreakHistory()
         let start = instant("2025-06-01T00:10:00+09:00")

@@ -85,12 +85,14 @@ public struct StatisticsTimeline: Sendable {
             return .noData
         }
 
-        public var hasSelectableData: Bool {
-            if hasIntervalEvidence { return true }
+        public var hasSelectableData: Bool { hasIntervalEvidence || hasOrdinarySummary }
+
+        public var hasOrdinarySummary: Bool {
             guard let record else { return false }
-            if record.totalBreakDuration > 0 || (record.breaksDeferred ?? 0) > 0 { return true }
-            let hasPomodoro = record.pomodoroTallies?.isEmpty == false || record.pomodoroBreakSeconds != nil
-            return record.totalBreaks > 0 && (record.hadActiveSchedule || !hasPomodoro)
+            if record.totalBreakDuration > 0 { return true }
+            // Pomodoro outcomes share the daily break counters.
+            let hasPomodoro = record.pomodoroTallies?.isEmpty == false || (record.pomodoroBreakSeconds ?? 0) > 0
+            return !hasPomodoro && (record.totalBreaks > 0 || (record.breaksDeferred ?? 0) > 0)
         }
 
         private var hasIntervalEvidence: Bool {
