@@ -17,6 +17,7 @@ For issue tracking, triage, and domain vocabulary, see [Agent skills](CLAUDE.md#
 
 ## Personal preview packaging
 
+- UAT release: use [uat-release](.agents/skills/uat-release/SKILL.md) to deploy fork `main` to a specified Mac.
 - Use ad hoc signing for the fork's personal preview. Preserve the installed preview's `com.yagizdokumaci.standlock.debug` bundle identifier and set `StandLockPreviewCommit` to the source commit before signing.
 - Stage the app at `$RUNNER_TEMP/export/StandLock.app` and run `SIGNING_IDENTITY=- scripts/resign-app.sh`. This path requires no Developer ID credentials or Apple notarization.
 - Verify with `codesign --verify --deep --strict` and package with `ditto -c -k --keepParent --rsrc --sequesterRsrc`.
