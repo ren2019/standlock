@@ -43,7 +43,7 @@ if [[ -e "$APP" ]] && ! is_preview "$APP"; then
 fi
 
 STATE="$PARENT/.standlock-uat"
-BACKUP="$STATE/Previous.zip"
+BACKUP="$STATE/${APP##*/}.previous.zip"
 [[ ! -L "$STATE" && ! -L "$BACKUP" && ! -d "$BACKUP" ]] || fail "invalid UAT state directory at $STATE"
 mkdir -p "$STATE"
 LOCK="$STATE/install.lock"
@@ -143,8 +143,9 @@ build_is_older() {
 
 BUNDLE=StandLock.app
 if [[ "$MODE" == rollback ]]; then
-  [[ -f "$BACKUP" ]] || fail "no rollback package at $BACKUP"
   ZIP=$BACKUP
+  if [[ ! -f "$ZIP" ]]; then ZIP="$STATE/Previous.zip"; fi
+  [[ -f "$ZIP" && ! -L "$ZIP" ]] || fail "no rollback package for $APP in $STATE"
   BUNDLE=${APP##*/}
 else
   [[ $(sha256 "$ZIP") == "$DIGEST" ]] || fail 'target archive checksum mismatch'

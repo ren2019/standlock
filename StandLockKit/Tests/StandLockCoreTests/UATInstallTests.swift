@@ -46,7 +46,31 @@ struct UATInstallTests {
         #expect(try otherTarget.installedCommit() == newer.commit)
     }
 
-    @Test func explicitRollbackRestoresTheBackupAndRecoversIfItCannotLaunch() throws {
+    @Test func siblingPreviewsKeepSeparateRollbackPackages() throws {
+        let first = try Fixture(appName: "First Preview.app")
+        defer { first.cleanUp() }
+        let second = try Fixture(appName: "Second Preview.app", applicationsDirectory: first.applicationsDirectory)
+        defer { second.cleanUp() }
+        let previousFirst = try first.stageInstalledApp(build: 37)
+        let previousSecond = try second.stageInstalledApp(build: 36)
+        let newer = try first.package(build: 38)
+        for target in [first, second] {
+            let upgrade = try target.install(newer)
+            try #require(upgrade.status == 0, Comment(rawValue: upgrade.output))
+        }
+
+        let firstRollback = try first.rollback()
+        try #require(firstRollback.status == 0, Comment(rawValue: firstRollback.output))
+        #expect(try first.installedCommit() == previousFirst)
+        #expect(try second.installedCommit() == newer.commit)
+
+        let secondRollback = try second.rollback()
+        try #require(secondRollback.status == 0, Comment(rawValue: secondRollback.output))
+        #expect(try second.installedCommit() == previousSecond)
+    }
+
+    @Test(arguments: [false, true])
+    func explicitRollbackRestoresTheBackupAndRecoversIfItCannotLaunch(legacyBackup: Bool) throws {
         let fixture = try Fixture(appName: "Previous.app")
         defer { fixture.cleanUp() }
         let previousCommit = try fixture.stageInstalledApp(build: 37)
@@ -54,6 +78,7 @@ struct UATInstallTests {
         let upgrade = try fixture.install(newer)
         try #require(upgrade.status == 0, Comment(rawValue: upgrade.output))
 
+        if legacyBackup { try fixture.moveBackupToLegacyLocation() }
         let failedRollback = try fixture.rollback(failingLaunchOf: 37)
         #expect(failedRollback.status != 0, Comment(rawValue: failedRollback.output))
         #expect(try fixture.installedBuild() == "38")
@@ -86,10 +111,12 @@ struct UATInstallTests {
         private let executable: URL
         private let script: URL
 
-        init(appName: String = "StandLock UAT.app") throws {
+        var applicationsDirectory: URL { app.deletingLastPathComponent() }
+
+        init(appName: String = "StandLock UAT.app", applicationsDirectory: URL? = nil) throws {
             let manager = FileManager.default
             root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            app = root.appendingPathComponent("Applications/\(appName)")
+            app = (applicationsDirectory ?? root.appendingPathComponent("Applications")).appendingPathComponent(appName)
             tools = root.appendingPathComponent("bin")
             executable = root.appendingPathComponent("StandLock")
             script = root.appendingPathComponent("target.sh")
@@ -138,6 +165,14 @@ struct UATInstallTests {
 
         func install(_ package: Package) throws -> Result {
             try invoke([package.archive.path, package.digest, package.commit, app.path])
+        }
+
+        func moveBackupToLegacyLocation() throws {
+            let state = applicationsDirectory.appendingPathComponent(".standlock-uat")
+            try FileManager.default.moveItem(
+                at: state.appendingPathComponent("\(app.lastPathComponent).previous.zip"),
+                to: state.appendingPathComponent("Previous.zip")
+            )
         }
 
         func rollback(failingLaunchOf build: Int? = nil) throws -> Result {
