@@ -975,6 +975,17 @@ struct OrdinaryRestTests {
         #expect(history.aggregateStats(for: .today, referenceDate: due).recordedBreakTime == 300)
         #expect(log.records.first?.end == due)
         #expect(reopened.captureEnforcementState().waitingForRestReturn != nil)
+        let timeline = StatisticsTimeline(history: history, period: .today, anchor: due,
+                                          now: due + 60, calendar: .current)
+        let inferred = timeline.days.flatMap(\.segments).filter { $0.kind == .inferredRest }
+        #expect(inferred.map { $0.time.interval } == [DateInterval(start: due - 300, end: due)])
+
+        reopened.observeRestInput(.available(at: due + 60))
+        reopened.observeRestInput(.returned(at: due + 180))
+        #expect(reopened.currentStatistics.breaksCompleted == 1)
+        #expect(reopened.captureEnforcementState().waitingForRestReturn == nil)
+        #expect(reopened.localStatus(now: due + 180).nextBreakAt == due + 2580)
+        #expect(log.records.count == 1)
     }
 
     @Test

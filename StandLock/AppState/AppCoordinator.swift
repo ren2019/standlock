@@ -142,6 +142,7 @@ final class AppCoordinator: ObservableObject {
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
+                self?.coordinator?.finishStatisticsCapture()
                 self?.saveBreakTracking()
                 self?.savePomodoroSession()
                 self?.localStatusPublisher.stop()
@@ -175,9 +176,11 @@ final class AppCoordinator: ObservableObject {
         )
         UserDefaults.standard.removeObject(forKey: Self.breakOnScreenKey)
         // Always built: a Pomodoro session runs with no schedule enabled.
-        startCoordinator(restoring: carriedStateForToday())
+        let startedAt = Date()
+        startCoordinator(restoring: carriedStateForToday(), now: startedAt)
         restoreSavedPomodoroSession()
         restoreSavedPause()
+        connectWorkHistory(at: startedAt)
         updateLocalStatusPublisher()
         if launchGuard != nil {
             UserDefaults.standard.set(Date(), forKey: Self.lastUncleanExitKey)
@@ -418,11 +421,16 @@ final class AppCoordinator: ObservableObject {
         saveBreakTracking()
     }
 
+    func statisticsHistory(at now: Date) -> BreakHistory {
+        coordinator?.statisticsHistory(breakHistory, at: now) ?? breakHistory
+    }
+
     // MARK: - Coordinator Lifecycle
 
     private func startCoordinator(restoring state: EnforcementState = EnforcementState(),
-                                  pomodoro: (session: PomodoroSession, level: DisciplineLevel)? = nil) {
-        stopCoordinator()
+                                  pomodoro: (session: PomodoroSession, level: DisciplineLevel)? = nil,
+                                  now: Date = Date()) {
+        stopCoordinator(at: now)
         let scheduler = ScheduleEvaluator()
         applyCalendarPreferences()
         let detector = CompositeDetector(calendar: calendarDetector)
@@ -447,6 +455,10 @@ final class AppCoordinator: ObservableObject {
         breakCoordinator.onStatisticsUpdated = { [weak self] in self?.recordStatistics($0) }
         breakCoordinator.onRestInputBoundary = { [weak self] in self?.restInputMonitor.flushBoundary() }
         breakCoordinator.onRestInterval = { [weak self] in self?.recordRestInterval($0) }
+        breakCoordinator.onInputObservationGap = { [weak self] gap in
+            guard let self, self.breakHistory.recordInputObservationGap(gap) else { return }
+            self.saveBreakTracking()
+        }
         breakCoordinator.onPriorDayCompletion = { [weak self] id, date in
             self?.recordPriorDayCompletion(roundID: id, on: date)
         }
@@ -464,9 +476,9 @@ final class AppCoordinator: ObservableObject {
                                statistics: todayStats,
                                restoring: state,
                                pomodoro: pomodoro,
-                               launchGuard: launchGuard)
-        if systemIsSleeping { breakCoordinator.handleSystemSleep() }
-        if screenIsLocked { breakCoordinator.handleScreenLock() }
+                               launchGuard: launchGuard, now: now)
+        if systemIsSleeping { breakCoordinator.handleSystemSleep(now: now) }
+        if screenIsLocked { breakCoordinator.handleScreenLock(now: now) }
         restInputMonitor.start { [weak breakCoordinator] in breakCoordinator?.observeRestInput($0) }
 
         eventListenerTask = Task {
@@ -476,12 +488,20 @@ final class AppCoordinator: ObservableObject {
         }
     }
 
-    private func stopCoordinator() {
+    private func connectWorkHistory(at now: Date) {
+        coordinator?.onWorkInterval = { [weak self] interval in
+            guard let self, self.breakHistory.recordWorkInterval(interval) else { return }
+            self.saveBreakTracking()
+        }
+        coordinator?.refreshWorkHistory(at: now)
+    }
+
+    private func stopCoordinator(at now: Date) {
         restInputMonitor.stop()
         coordinator?.onEnforcementStateChanged = nil
         eventListenerTask?.cancel()
         eventListenerTask = nil
-        coordinator?.stop()
+        coordinator?.stop(now: now)
         coordinator = nil
         overlayController.onSkip = nil
         overlayController.onComplete = nil
@@ -608,17 +628,20 @@ final class AppCoordinator: ObservableObject {
         let session = coordinator?.pomodoroSession
         // Nil once the guarded break opened; read back in the same turn, as the state above.
         launchGuard = coordinator?.launchGuard
-        stopCoordinator()
+        let now = Date()
+        stopCoordinator(at: now)
         if pauseDeadline != nil { pausePresentation = nil }
         // Starting a session ended any pause, so there is none to re-apply with one.
         startCoordinator(restoring: carriedStateForToday(),
-                         pomodoro: session.map { ($0, enforceable(pomodoroRequestedLevel ?? strictestEnabledLevel)) })
+                         pomodoro: session.map { ($0, enforceable(pomodoroRequestedLevel ?? strictestEnabledLevel)) },
+                         now: now)
         if session != nil {
             clearPausePresentation()
         } else if let pauseDeadline {
             coordinator?.pause(until: pauseDeadline)
             pausePresentation = .paused(resumeAt: pauseDeadline)
         }
+        connectWorkHistory(at: now)
         clearNextBreakIfIdle()
         localStatusPublisher.refreshForPlanChange()
     }
@@ -860,6 +883,11 @@ final class AppCoordinator: ObservableObject {
                 self?.coordinator?.handleSystemWake()
                 self?.localStatusPublisher.refreshForPlanChange()
             }
+        }
+
+        NotificationCenter.default.addObserver(forName: .NSSystemTimeZoneDidChange, object: nil, queue: .main) {
+            [weak self] _ in
+            MainActor.assumeIsolated { self?.coordinator?.refreshWorkHistory() }
         }
 
         let distributed = DistributedNotificationCenter.default()
