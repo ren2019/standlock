@@ -51,6 +51,7 @@ struct DeferredExplicitRestLog {
     let cutoff: Date
     let outcome: RestInterval.Outcome?
     var candidateAt: Date?
+    var interruptedAt: Date?
 }
 
 struct RestPresentation {

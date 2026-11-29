@@ -349,7 +349,7 @@ public final class BreakCoordinator {
         restTailTimer?.cancel()
         restTailTimer = nil
         finishRestPresentation(at: Date(), evidence: .interruption, outcome: nil)
-        interruptDeferredExplicitRestLog(at: Date())
+        resolveDeferredExplicitRestLog(through: Date())
         restObservation = nil
         inputMonitoringAvailable = false
         presence = DeskPresenceInference()
@@ -1737,7 +1737,9 @@ extension BreakCoordinator {
     }
 
     private func interruptRestObservation(at date: Date) {
-        interruptDeferredExplicitRestLog(at: date)
+        if let log = deferredExplicitRestLog, date < log.cutoff {
+            deferredExplicitRestLog?.interruptedAt = min(date, log.interruptedAt ?? date)
+        }
         if let proposal = idleReturnProposal {
             if date <= proposal.at {
                 clearIdleReturnProposal()
@@ -1904,19 +1906,15 @@ extension BreakCoordinator {
     }
 
     private func deferExplicitRestLog(_ log: DeferredExplicitRestLog) {
-        interruptDeferredExplicitRestLog(at: log.cutoff)
+        resolveDeferredExplicitRestLog(through: log.cutoff)
         deferredExplicitRestLog = log
         // A skip owns its round immediately. History still needs the verdict on any earlier input.
         explicitRestLogTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(RestInputMonitor.maximumVerdictDelay))
             guard let self, !Task.isCancelled else { return }
             self.onRestInputBoundary?()
-            guard !Task.isCancelled, let pending = self.deferredExplicitRestLog else { return }
-            if let candidateAt = pending.candidateAt {
-                self.finishDeferredExplicitRestLog(at: candidateAt, evidence: .interruption)
-            } else {
-                self.finishDeferredExplicitRestLog(at: pending.cutoff, evidence: .explicitAction)
-            }
+            guard !Task.isCancelled else { return }
+            self.resolveDeferredExplicitRestLog()
         }
     }
 
@@ -1942,13 +1940,16 @@ extension BreakCoordinator {
 
     private func finishExplicitRestLogOnReturn(earliest: Date, latest: Date, log: DeferredExplicitRestLog) {
         guard earliest >= log.observation.quietSince, earliest < log.cutoff, earliest <= latest,
-              log.candidateAt.map({ earliest <= $0 }) ?? true else { return }
+              log.candidateAt.map({ earliest <= $0 }) ?? true,
+              log.interruptedAt.map({ latest <= $0 }) ?? true else { return }
         finishDeferredExplicitRestLog(at: min(latest, log.cutoff), evidence: .inputEstimate)
     }
 
-    private func interruptDeferredExplicitRestLog(at date: Date) {
+    private func resolveDeferredExplicitRestLog(through date: Date? = nil) {
         guard let log = deferredExplicitRestLog else { return }
-        finishDeferredExplicitRestLog(at: min(date, log.cutoff, log.candidateAt ?? log.cutoff), evidence: .interruption)
+        let observedThrough = min(date ?? log.cutoff, log.interruptedAt ?? log.cutoff)
+        let end = min(log.cutoff, observedThrough, log.candidateAt ?? log.cutoff)
+        finishDeferredExplicitRestLog(at: end, evidence: end == log.cutoff ? .explicitAction : .interruption)
     }
 
     private func finishDeferredExplicitRestLog(at end: Date, evidence: RestInterval.Evidence) {

@@ -244,6 +244,77 @@ struct OrdinaryRestTests {
         #expect(log.records.isEmpty)
     }
 
+    private enum SkipObservationBoundary: CaseIterable {
+        case uninterrupted, lockAfterPress, lockBeforePress, earlierInputDeliveredAfterLock
+        case returnBeforeMonitoringGap, returnAfterMonitoringGap
+    }
+
+    @Test(arguments: SkipObservationBoundary.allCases)
+    private func lockingAroundSkipPreservesTheObservedRest(boundary: SkipObservationBoundary) async throws {
+        let start = Calendar.current.startOfDay(for: Date() + 86400) + 3600
+        let weakMovement = start + 359.60
+        let pressed = start + 360.05
+        let released = start + 360.10
+        let (coordinator, _, _, log) = coordinatorWithInterval()
+        defer { coordinator.stop() }
+        coordinator.start(with: [makeSchedule(breakInterval: 2400, breakDuration: 300)],
+                          preferences: AppPreferences(idleDetectionEnabled: true), now: start)
+        coordinator.observeRestInput(.available(at: start))
+        coordinator.observeRestInput(.candidate(at: weakMovement, expiresAt: weakMovement + 0.35))
+        let round = try #require(coordinator.pendingBreakTarget)
+        let interaction = try #require(coordinator.beginRoundInteraction(target: round, at: pressed))
+        coordinator.skipNextBreak(target: round, now: released)
+        coordinator.finishRoundInteraction(interaction)
+        coordinator.observeRestInput(.rejected(at: weakMovement))
+        #expect(log.records.isEmpty)
+
+        let end: Date
+        let evidence: RestInterval.Evidence
+        switch boundary {
+        case .uninterrupted:
+            end = pressed
+            evidence = .explicitAction
+        case .lockAfterPress:
+            coordinator.handleScreenLock(now: start + 360.20)
+            end = pressed
+            evidence = .explicitAction
+        case .lockBeforePress:
+            end = start + 360
+            coordinator.handleScreenLock(now: end)
+            evidence = .interruption
+        case .earlierInputDeliveredAfterLock:
+            coordinator.handleScreenLock(now: start + 360.20)
+            end = start + 359.99
+            coordinator.observeRestInput(.candidate(at: end, expiresAt: end + 0.35))
+            coordinator.observeRestInput(.returned(at: end))
+            evidence = .inputEstimate
+        case .returnBeforeMonitoringGap, .returnAfterMonitoringGap:
+            let gap = start + 360
+            coordinator.observeRestInput(.unavailable(at: gap))
+            let wasObserved = boundary == .returnBeforeMonitoringGap
+            let returned = gap + (wasObserved ? -0.01 : 0.01)
+            coordinator.observeRestInput(.returned(at: returned))
+            end = wasObserved ? returned : gap
+            evidence = wasObserved ? .inputEstimate : .interruption
+        }
+
+        try #require(await waitUntil { !log.records.isEmpty })
+        #expect(coordinator.currentStatistics.breaksSkipped == 1)
+        #expect(coordinator.currentStatistics.breaksCompleted == 0)
+        #expect(log.records.count == 1)
+        let interval = try #require(log.records.first)
+        #expect(interval.start == start)
+        #expect(interval.end == end)
+        #expect(interval.endEvidence == evidence)
+        #expect(interval.outcome == .skipped)
+
+        var history = BreakHistory()
+        history.recordInterval(interval)
+        let recorded = history.aggregateStats(for: .today, referenceDate: released).recordedBreakTime
+        let expectedDuration = evidence == .interruption ? 0 : end.timeIntervalSince(start)
+        #expect(recorded == expectedDuration)
+    }
+
     @Test
     func releaseRechecksCameraBeforeShowingTheHeldReminder() async throws {
         let start = Date()
