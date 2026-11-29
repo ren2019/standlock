@@ -28,10 +28,9 @@ struct MenuBarView: View {
                     }
                     .buttonStyle(MenuBarPillStyle())
                 } else if coordinator.canStartBreakNow, let target = coordinator.pendingBreakTarget {
-                    Button { coordinator.startBreakNow(target: target) } label: {
-                        MenuBarPillLabel("Break now", symbol: "cup.and.saucer")
+                    MenuBarRoundButton("Break now", symbol: "cup.and.saucer", round: target) { target in
+                        coordinator.startBreakNow(target: target)
                     }
-                    .buttonStyle(MenuBarPillStyle())
                 }
             }
             .padding(.bottom, 10)

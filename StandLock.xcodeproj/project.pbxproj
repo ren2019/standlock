@@ -32,6 +32,7 @@
 		185530499DCAD834C3829D68 /* RestHistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCF29C67EB99B04CFB19EBFF /* RestHistoryView.swift */; };
 		1895F27AD369A832CA280556 /* AppTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 37C6854B70D7BA6C7DDE4D09 /* AppTheme.swift */; };
 		18D266FA0E028EAD727A93E6 /* HamsterScene.swift in Sources */ = {isa = PBXBuildFile; fileRef = 648439978CA9BBF31921B4C5 /* HamsterScene.swift */; };
+		194EE0A462AB27CAF7FAE9DF /* MenuBarRoundButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = FFCA72E8AC918A28E7206969 /* MenuBarRoundButton.swift */; };
 		1CCAA6FDBBB854DCBC1968EA /* MenuBarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52A2D12AD9D89928096A633C /* MenuBarView.swift */; };
 		1F6A602552C0CF2741F72B34 /* OnboardingChoiceRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 67F3C602216914298BA0C470 /* OnboardingChoiceRow.swift */; };
 		2030E658A07F36AC7B1141D5 /* MenuBarIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2FA6CDE8744BCE072FEDAF9 /* MenuBarIcon.swift */; };
@@ -284,6 +285,7 @@
 		FCF29C67EB99B04CFB19EBFF /* RestHistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RestHistoryView.swift; sourceTree = "<group>"; };
 		FDC1758B39501153DCF68061 /* NextBreakClock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NextBreakClock.swift; sourceTree = "<group>"; };
 		FE0E2C708B760F809144B756 /* PermissionChecker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PermissionChecker.swift; sourceTree = "<group>"; };
+		FFCA72E8AC918A28E7206969 /* MenuBarRoundButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuBarRoundButton.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -487,6 +489,7 @@
 			children = (
 				C2FA6CDE8744BCE072FEDAF9 /* MenuBarIcon.swift */,
 				8FC046224F3CBC19F654A996 /* MenuBarPillStyle.swift */,
+				FFCA72E8AC918A28E7206969 /* MenuBarRoundButton.swift */,
 				1D4A9BCE77DF93E823C10D87 /* MenuBarStatusView.swift */,
 				52A2D12AD9D89928096A633C /* MenuBarView.swift */,
 				E25B9FF366AECB943028EDF2 /* PomodoroRow.swift */,
@@ -703,6 +706,7 @@
 				10EB4FC225CCCB669122BFED /* MediaController.swift in Sources */,
 				2030E658A07F36AC7B1141D5 /* MenuBarIcon.swift in Sources */,
 				AB3F1CBBEDAE966CEBE240F6 /* MenuBarPillStyle.swift in Sources */,
+				194EE0A462AB27CAF7FAE9DF /* MenuBarRoundButton.swift in Sources */,
 				28D05A3781FA4F3C0DE6E18A /* MenuBarSettingsView.swift in Sources */,
 				489E187986D7B35362EC1DA1 /* MenuBarStatusView.swift in Sources */,
 				1CCAA6FDBBB854DCBC1968EA /* MenuBarView.swift in Sources */,

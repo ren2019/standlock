@@ -189,7 +189,9 @@ public final class BreakCoordinator {
     private var ordinaryRound: ScheduledRestRound?
     private var restObservation: RestObservation?
     private var restPresentation: RestPresentation?
-    private var idleReturnProposal: (roundID: UUID, observation: RestObservation, at: Date, task: Task<Void, Never>)?
+    private var roundInteraction: RestRoundInteraction?
+    private var idleReturnProposal: ConfirmedRestReturn?
+    private var idleReturnTask: Task<Void, Never>?
     private var presence = DeskPresenceInference()
     private var returnAfterDue: (roundID: UUID, observation: RestObservation, at: Date)?
     private var waitingForRestReturn: RestReturnWait?
@@ -210,7 +212,6 @@ public final class BreakCoordinator {
     /// has already gone by.
     private static let minimumLeadTime: TimeInterval = 60
     private static let minimumIdleCredit: TimeInterval = 60
-    private static let explicitActionWindow: Duration = .milliseconds(350)
     private static let unownedRestThreshold: TimeInterval = 300
     private static let fullscreenLookback: TimeInterval = 300
     private static let fullscreenTail: TimeInterval = 120
@@ -404,8 +405,8 @@ public final class BreakCoordinator {
     /// Rolls the daily counters over when the calendar day has changed. Safe to call often --
     /// it is a no-op while the recorded day is still the current one.
     public func refreshDailyRollover(now: Date = Date()) {
-        let pendingAtBoundary = restObserverConfigured && pendingBreakScheduleID != nil
-            && pendingBreakDate.map { $0 <= now } == true
+        let pendingAtBoundary = idleReturnProposal != nil || roundInteraction != nil
+            || (restObserverConfigured && pendingBreakScheduleID != nil && pendingBreakDate.map { $0 <= now } == true)
         guard rolloverIfNeeded(now: now) else { return }
         // Re-arm on every rollover: a schedule that exhausted its daily cap left no timer
         // behind, and a timer armed before midnight was computed from the old day's cycle
@@ -945,7 +946,12 @@ public final class BreakCoordinator {
     /// The pending slot and the deferral flag always end together: whoever concludes a slot
     /// concludes the poll that was waiting on it.
     private func clearPendingBreak() {
+        roundInteraction = nil
         finishIdleReturnWithoutCredit()
+        if let delayed = returnAfterDue, delayed.roundID == ordinaryRound?.id {
+            recordQuietInterval(delayed.observation, until: delayed.at, evidence: .inputEstimate, owner: ordinaryRound)
+        }
+        returnAfterDue = nil
         pendingBreakScheduleID = nil
         pendingBreakDate = nil
         isDeferringBreak = false
@@ -978,7 +984,6 @@ public final class BreakCoordinator {
         rolloverIfNeeded(now: now)
         clearPendingBreak()
         ordinaryRound = nil
-        returnAfterDue = nil
         if let wait = waitingForRestReturn, !activeSchedules.contains(where: { $0.id == wait.scheduleID && $0.isEnabled }) {
             closePendingRestInterval()
             waitingForRestReturn = nil
@@ -1085,9 +1090,14 @@ public final class BreakCoordinator {
     }
 
     func scheduledBreakDue(at date: Date, context: DetectionContext, processingAt now: Date = Date()) async {
-        if let proposal = idleReturnProposal { await proposal.task.value }
-        guard !Task.isCancelled, pendingBreakDate == date, let round = ordinaryRound,
+        guard pendingBreakDate == date, let round = ordinaryRound else { return }
+        if let task = idleReturnTask { await task.value }
+        guard !Task.isCancelled, pendingBreakDate == date, ordinaryRound?.id == round.id,
               let schedule = activeSchedules.first(where: { $0.id == round.scheduleID }) else { return }
+        if roundInteraction?.roundID == round.id {
+            roundInteraction?.reminder = .init(dueAt: date, context: context, processingAt: now)
+            return
+        }
         await triggerBreak(for: .schedule(schedule, slot: date), context: context, dueAt: date, processingAt: now)
     }
 
@@ -1612,6 +1622,29 @@ extension BreakCoordinator {
         presence.record(.away(confirmedAt: date))
     }
 
+    /// Keep the displayed round eligible for an explicit action for the lifetime of the control's press.
+    public func beginRoundInteraction(target: UUID) -> UUID? {
+        guard pendingBreakTarget == target, roundInteraction == nil else { return nil }
+        let interaction = RestRoundInteraction(roundID: target)
+        roundInteraction = interaction
+        return interaction.id
+    }
+
+    public func finishRoundInteraction(_ id: UUID) {
+        guard let interaction = roundInteraction, interaction.id == id else { return }
+        roundInteraction = nil
+        settleProposedIdleReturn(roundID: interaction.roundID)
+        guard let reminder = interaction.reminder, ordinaryRound?.id == interaction.roundID,
+              pendingBreakDate == reminder.dueAt, !isStartingBreakEarly else { return }
+        breakTimer = Task { [weak self] in
+            guard let self else { return }
+            await self.waitForRestInput(at: reminder.dueAt)
+            guard !Task.isCancelled, self.ordinaryRound?.id == interaction.roundID else { return }
+            await self.scheduledBreakDue(at: reminder.dueAt, context: reminder.context,
+                                         processingAt: max(reminder.processingAt, Date()))
+        }
+    }
+
     public func observeRestInput(_ event: RestInputEvent) {
         restObserverConfigured = true
         switch event {
@@ -1646,17 +1679,22 @@ extension BreakCoordinator {
     }
 
     private func interruptRestObservation(at date: Date) {
-        if idleReturnProposal != nil {
-            finishIdleReturnWithoutCredit()
+        if let proposal = idleReturnProposal {
+            if date <= proposal.at {
+                clearIdleReturnProposal()
+                recordQuietInterval(proposal.observation, until: date, evidence: .interruption, owner: proposal.round)
+            }
         } else if waitingForRestReturn != nil {
             closePendingRestInterval()
-        } else if let delayed = returnAfterDue, delayed.at <= date {
-            recordQuietInterval(delayed.observation, until: delayed.at, evidence: .inputEstimate, owner: ordinaryRound)
+        } else if let delayed = returnAfterDue {
+            if date <= delayed.at {
+                returnAfterDue = nil
+                recordQuietInterval(delayed.observation, until: date, evidence: .interruption, owner: ordinaryRound)
+            }
         } else if restPresentation == nil, let observation = restObservation {
             recordQuietInterval(observation, until: min(date, observation.candidate?.at ?? date), evidence: .interruption)
         }
         restObservation = nil
-        returnAfterDue = nil
     }
 
     private func waitForRestInput(at boundary: Date) async {
@@ -1719,34 +1757,39 @@ extension BreakCoordinator {
            preferences.idleDetectionEnabled, canSettle(round, schedule: schedule, at: earliest),
            eligibleQuietTime(since: observation.quietSince, until: earliest, round: round, schedule: schedule)
              >= max(round.target, Self.minimumIdleCredit) {
-            proposeIdleReturn(round, observation: observation, earliest: earliest, at: latest)
+            proposeIdleReturn(round, schedule: schedule, observation: observation, at: latest)
         } else {
             recordQuietInterval(observation, until: latest, evidence: .inputEstimate)
         }
     }
 
-    private func proposeIdleReturn(_ round: ScheduledRestRound, observation: RestObservation, earliest: Date, at date: Date) {
-        let task = Task { [weak self] in
-            try? await Task.sleep(for: Self.explicitActionWindow)
-            guard !Task.isCancelled, let self, self.idleReturnProposal?.roundID == round.id else { return }
-            self.idleReturnProposal = nil
-            guard self.pendingBreakTarget == round.id,
-                  let (current, schedule) = self.restLogOwner(at: earliest),
-                  !self.isDeferringBreak, !self.isStartingBreakEarly, self.preferences.idleDetectionEnabled,
-                  self.canSettle(current, schedule: schedule, at: earliest) else {
-                self.recordQuietInterval(observation, until: date, evidence: .inputEstimate, owner: round)
-                return
-            }
-            self.settleIdleRound(current, schedule: schedule, at: date, returnAt: date, observation: observation)
+    private func proposeIdleReturn(_ round: ScheduledRestRound, schedule: Schedule, observation: RestObservation, at date: Date) {
+        idleReturnProposal = ConfirmedRestReturn(round: round, schedule: schedule, observation: observation, at: date)
+        guard roundInteraction?.roundID != round.id else { return }
+        idleReturnTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            self?.settleProposedIdleReturn(roundID: round.id)
         }
-        idleReturnProposal = (round.id, observation, date, task)
+    }
+
+    private func settleProposedIdleReturn(roundID: UUID) {
+        guard let proposal = idleReturnProposal, proposal.round.id == roundID,
+              roundInteraction?.roundID != roundID, pendingBreakTarget == roundID else { return }
+        clearIdleReturnProposal()
+        settleIdleRound(proposal.round, schedule: proposal.schedule, at: proposal.at, returnAt: proposal.at,
+                        observation: proposal.observation)
+    }
+
+    private func clearIdleReturnProposal() {
+        idleReturnTask?.cancel()
+        idleReturnTask = nil
+        idleReturnProposal = nil
     }
 
     private func finishIdleReturnWithoutCredit() {
         guard let proposal = idleReturnProposal else { return }
-        proposal.task.cancel()
-        idleReturnProposal = nil
-        recordQuietInterval(proposal.observation, until: proposal.at, evidence: .inputEstimate, owner: ordinaryRound)
+        clearIdleReturnProposal()
+        recordQuietInterval(proposal.observation, until: proposal.at, evidence: .inputEstimate, owner: proposal.round)
     }
 
     private func restLogOwner(at date: Date) -> (ScheduledRestRound, Schedule)? {
@@ -1769,10 +1812,14 @@ extension BreakCoordinator {
     }
 
     private func recordExplicitRestInput(at date: Date, outcome: RestInterval.Outcome? = nil) {
-        let observation = idleReturnProposal?.observation ?? restObservation
-        idleReturnProposal?.task.cancel()
-        idleReturnProposal = nil
-        if let observation { recordQuietInterval(observation, until: date, evidence: .explicitAction, outcome: outcome) }
+        let delayed = returnAfterDue.flatMap { $0.roundID == ordinaryRound?.id ? $0 : nil }
+        let observation = idleReturnProposal?.observation ?? delayed?.observation ?? restObservation
+        let confirmedAt = idleReturnProposal?.at ?? delayed?.at ?? date
+        clearIdleReturnProposal()
+        returnAfterDue = nil
+        if let observation {
+            recordQuietInterval(observation, until: min(confirmedAt, date), evidence: .explicitAction, outcome: outcome)
+        }
         presence.record(.present(at: date, evidence: .explicitAction))
         beginRestObservation(at: max(date, restObservation?.quietSince ?? date))
     }

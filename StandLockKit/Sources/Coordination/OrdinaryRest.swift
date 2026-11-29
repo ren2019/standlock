@@ -9,6 +9,25 @@ struct ScheduledRestRound {
     let target: TimeInterval
 }
 
+struct RestRoundInteraction {
+    struct Reminder {
+        let dueAt: Date
+        let context: DetectionContext
+        let processingAt: Date
+    }
+
+    let id = UUID()
+    let roundID: UUID
+    var reminder: Reminder?
+}
+
+struct ConfirmedRestReturn {
+    let round: ScheduledRestRound
+    let schedule: Schedule
+    let observation: RestObservation
+    let at: Date
+}
+
 struct RestReturnCandidate {
     let at: Date
     let expiresAt: Date

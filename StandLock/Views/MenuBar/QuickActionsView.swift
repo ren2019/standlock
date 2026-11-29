@@ -19,12 +19,9 @@ struct QuickActionsView: View {
                 }
                 .buttonStyle(MenuBarPillStyle())
             } else {
-                Button {
-                    if let breakTarget { coordinator.skipNextBreak(target: breakTarget) }
-                } label: {
-                    MenuBarPillLabel("Skip", symbol: "forward.end")
+                MenuBarRoundButton("Skip", symbol: "forward.end", round: breakTarget) { target in
+                    coordinator.skipNextBreak(target: target)
                 }
-                .buttonStyle(MenuBarPillStyle())
                 // Kit ignores both while a session runs: Stop ends it.
                 .disabled(breakTarget == nil || coordinator.isBreakActive || inSession)
 

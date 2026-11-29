@@ -2,11 +2,17 @@ import SwiftUI
 
 /// A compact action in the panel's bottom row.
 struct MenuBarPillStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.modifier(MenuBarPillAppearance())
+    }
+}
+
+struct MenuBarPillAppearance: ViewModifier {
     @Environment(\.isEnabled) private var isEnabled
     @State private var isHovered = false
 
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
+    func body(content: Content) -> some View {
+        content
             .frame(maxWidth: .infinity)
             .frame(height: 30)
             .foregroundStyle(.primary)
@@ -22,11 +28,15 @@ struct MenuBarPillStyle: ButtonStyle {
 
 /// A pill's glyph and title. The glyph is decoration: the button reads as its title alone.
 struct MenuBarPillLabel: View {
-    let title: LocalizedStringKey
+    let title: Text
     let symbol: String
 
     init(_ title: LocalizedStringKey, symbol: String) {
-        self.title = title
+        self.init(label: Text(title), symbol: symbol)
+    }
+
+    init(label: Text, symbol: String) {
+        self.title = label
         self.symbol = symbol
     }
 
@@ -35,7 +45,7 @@ struct MenuBarPillLabel: View {
             Image(systemName: symbol)
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
-            Text(title)
+            title
                 .font(.callout)
                 .lineLimit(1)
         }

@@ -51,20 +51,24 @@ struct OrdinaryRestTests {
                           preferences: AppPreferences(idleDetectionEnabled: true), now: start)
         coordinator.observeRestInput(.available(at: start))
         let target = try #require(coordinator.pendingBreakTarget)
+        let interaction = try #require(coordinator.beginRoundInteraction(target: target))
         let clickAt = start + 360
         let candidate = RestInputEvent.candidate(at: clickAt, expiresAt: clickAt + 0.35)
         if returnFirst {
             coordinator.observeRestInput(candidate)
             coordinator.observeRestInput(.returned(at: clickAt))
+            try await Task.sleep(for: .milliseconds(500))
+            #expect(coordinator.currentStatistics.totalBreaks == 0)
         }
         coordinator.skipNextBreak(target: target, now: clickAt)
+        coordinator.finishRoundInteraction(interaction)
         if !returnFirst {
             coordinator.observeRestInput(candidate)
             coordinator.observeRestInput(.returned(at: clickAt))
         }
         let nextTarget = try #require(coordinator.pendingBreakTarget)
         coordinator.skipNextBreak(target: target, now: clickAt + 1)
-        try await Task.sleep(for: .milliseconds(420))
+        await Task.yield()
 
         #expect(nextTarget != target)
         #expect(coordinator.pendingBreakTarget == nextTarget)
@@ -74,6 +78,106 @@ struct OrdinaryRestTests {
         #expect(log.records.count == 1)
         #expect(log.records.first?.recordedRange?.duration == 360)
         #expect(log.records.first?.endEvidence == .explicitAction)
+    }
+
+    @Test
+    func cancellingTheInteractionStillCreditsTheConfirmedReturn() throws {
+        let start = Date()
+        let (coordinator, _, _, log) = coordinatorWithInterval()
+        defer { coordinator.stop() }
+        coordinator.start(with: [makeSchedule(breakInterval: 2400, breakDuration: 300)],
+                          preferences: AppPreferences(idleDetectionEnabled: true), now: start)
+        coordinator.observeRestInput(.available(at: start))
+        let round = try #require(coordinator.pendingBreakTarget)
+        let press = try #require(coordinator.beginRoundInteraction(target: round))
+        let returned = start + 360
+        coordinator.observeRestInput(.returned(at: returned))
+
+        #expect(coordinator.currentStatistics.totalBreaks == 0)
+        coordinator.finishRoundInteraction(press)
+        coordinator.finishRoundInteraction(press)
+        #expect(coordinator.currentStatistics.breaksCompleted == 1)
+        #expect(coordinator.currentStatistics.breaksSkipped == 0)
+        #expect(coordinator.localStatus(now: returned).nextBreakAt == returned + 2400)
+        #expect(log.records.count == 1)
+    }
+
+    @Test
+    func lossOfObservationAfterReturnKeepsTheCreditAndAnchor() async throws {
+        let start = Date()
+        let (coordinator, _, _, log) = coordinatorWithInterval()
+        defer { coordinator.stop() }
+        coordinator.start(with: [makeSchedule(breakInterval: 2400, breakDuration: 300)],
+                          preferences: AppPreferences(idleDetectionEnabled: true), now: start)
+        coordinator.observeRestInput(.available(at: start))
+
+        let returned = start + 360
+        coordinator.observeRestInput(.returned(at: returned))
+        coordinator.observeRestInput(.unavailable(at: returned + 0.1))
+
+        try #require(await waitUntil { coordinator.currentStatistics.breaksCompleted == 1 })
+        #expect(coordinator.localStatus(now: returned).nextBreakAt == returned + 2400)
+        #expect(log.records.count == 1)
+        #expect(log.records.first?.recordedRange?.duration == 360)
+    }
+
+    @Test
+    func dailyRolloverKeepsTheConfirmedReturnForThePreviousDay() async throws {
+        let midnight = Calendar.current.startOfDay(for: Date() + 86400)
+        let returned = midnight - 0.2
+        let start = returned - 360
+        let (coordinator, _, _, log) = coordinatorWithInterval()
+        defer { coordinator.stop() }
+        let schedule = Schedule(name: "Night shift", days: .everyDay,
+            windows: [TimeWindow(startHour: 22, startMinute: 0, endHour: 5, endMinute: 0)],
+            breakInterval: 2400, breakDuration: 300, dailyBreakCap: 1)
+        var completions: [Date] = []
+        coordinator.onPriorDayCompletion = { _, date in completions.append(date) }
+        coordinator.start(with: [schedule], preferences: AppPreferences(idleDetectionEnabled: true),
+                          statistics: BreakStatistics(date: start), now: start)
+
+        coordinator.observeRestInput(.available(at: start))
+        coordinator.observeRestInput(.returned(at: returned))
+        coordinator.refreshDailyRollover(now: midnight)
+
+        try #require(await waitUntil { !completions.isEmpty })
+        #expect(completions == [returned])
+        #expect(coordinator.currentStatistics.breaksCompleted == 0)
+        #expect(coordinator.captureEnforcementState().dailyBreakCounts[schedule.id] == nil)
+        #expect(log.records.first?.end == returned)
+        #expect(coordinator.localStatus(now: midnight).nextBreakAt == returned + 2400)
+    }
+
+    @Test(arguments: [false, true])
+    func skippingAfterTheDueTimeKeepsTheConfirmedReturnInHistory(deliverReminder: Bool) async throws {
+        let due = Date() + 10
+        let returned = due + 0.1
+        let (coordinator, scheduler, locker, log) = coordinatorWithInterval()
+        defer { coordinator.stop() }
+        scheduler.nextBreakAfter = nil
+        scheduler.nextBreakTimeToReturn = due
+        coordinator.start(with: [makeSchedule(breakInterval: 2400, breakDuration: 300)],
+                          preferences: AppPreferences(idleDetectionEnabled: true), now: due - 2400)
+        coordinator.observeRestInput(.available(at: returned - 360))
+        let target = try #require(coordinator.pendingBreakTarget)
+        let interaction = try #require(coordinator.beginRoundInteraction(target: target))
+        coordinator.observeRestInput(.returned(at: returned))
+        if deliverReminder {
+            await coordinator.scheduledBreakDue(at: due, context: .clear, processingAt: returned)
+            #expect(!locker.isShowing)
+        }
+        scheduler.nextBreakAfter = { $0 + 2400 }
+        coordinator.skipNextBreak(target: target, now: returned + 0.1)
+        coordinator.finishRoundInteraction(interaction)
+        await Task.yield()
+
+        #expect(coordinator.currentStatistics.breaksSkipped == 1)
+        #expect(coordinator.currentStatistics.breaksCompleted == 0)
+        #expect(!locker.isShowing)
+        let record = try #require(log.records.first)
+        #expect(record.end == returned)
+        #expect(record.recordedRange?.duration == 360)
+        #expect(log.records.count == 1)
     }
 
     @Test

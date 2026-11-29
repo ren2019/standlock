@@ -809,6 +809,11 @@ final class AppCoordinator: ObservableObject {
         refreshQuickActions()
     }
 
+    func beginRoundInteraction(target: UUID) -> (() -> Void)? {
+        guard let coordinator, let id = coordinator.beginRoundInteraction(target: target) else { return nil }
+        return { [weak coordinator] in coordinator?.finishRoundInteraction(id) }
+    }
+
     func startBreakNow(target: UUID) {
         coordinator?.startBreakNow(target: target)
         refreshQuickActions()
