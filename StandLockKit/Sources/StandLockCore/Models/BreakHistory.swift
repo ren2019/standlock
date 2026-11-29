@@ -38,6 +38,8 @@ public struct BreakHistory: Codable, Sendable {
     public private(set) var revision: Int = 0
     public private(set) var intervalTimingBeganAt: Date?
     private var intervals: [UUID: RestInterval] = [:]
+    private var workIntervals: [UUID: WorkInterval] = [:]
+    private var inputObservationGaps: [UUID: InputObservationGap] = [:]
     /// Settlements written after the live counters moved to another day.
     private var priorDayCompletions: [String: Set<UUID>] = [:]
     /// Weekdays at least one enabled schedule runs on. A past day without a record is only a
@@ -50,6 +52,7 @@ public struct BreakHistory: Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case records, bestStreak, intervalTimingBeganAt, intervals, priorDayCompletions
+        case workIntervals, inputObservationGaps
     }
 
     public init() {
@@ -63,6 +66,8 @@ public struct BreakHistory: Codable, Sendable {
         bestStreak = try values.decode(Int.self, forKey: .bestStreak)
         intervalTimingBeganAt = try values.decodeIfPresent(Date.self, forKey: .intervalTimingBeganAt)
         intervals = try values.decodeIfPresent([UUID: RestInterval].self, forKey: .intervals) ?? [:]
+        workIntervals = try values.decodeIfPresent([UUID: WorkInterval].self, forKey: .workIntervals) ?? [:]
+        inputObservationGaps = try values.decodeIfPresent([UUID: InputObservationGap].self, forKey: .inputObservationGaps) ?? [:]
         priorDayCompletions = try values.decodeIfPresent([String: Set<UUID>].self, forKey: .priorDayCompletions) ?? [:]
     }
 
@@ -89,6 +94,7 @@ public struct BreakHistory: Codable, Sendable {
                                          hasActiveSchedule: Bool, averageBreakDuration: TimeInterval) -> BreakStatistics {
         enableIntervalTiming(at: now, legacyStatistics: savedStatistics,
                              hasActiveSchedule: hasActiveSchedule, averageBreakDuration: averageBreakDuration)
+        closeInterruptedObservations()
         if let cutoff = Calendar.current.date(byAdding: .day, value: -400, to: now) {
             pruneOlderThan(DailyBreakRecord.dateKey(from: cutoff))
         }
@@ -97,6 +103,16 @@ public struct BreakHistory: Codable, Sendable {
         stats.resetWeeklyIfNeeded(currentDate: now)
         stats.resetDailyIfNeeded(currentDate: now)
         return restoringLiveCounters(stats)
+    }
+
+    private mutating func closeInterruptedObservations() {
+        for interval in workIntervals.values where interval.isOpen {
+            recordWorkInterval(WorkInterval(id: interval.id, start: interval.start,
+                                            knownThrough: interval.knownThrough, isOpen: false))
+        }
+        for gap in inputObservationGaps.values where gap.end == nil {
+            recordInputObservationGap(InputObservationGap(id: gap.id, start: gap.start, end: gap.start))
+        }
     }
 
     /// Reconciles the original live snapshot before it is reset for the current day.
@@ -168,6 +184,33 @@ public struct BreakHistory: Codable, Sendable {
         return true
     }
 
+    public var timelineRestIntervals: [RestInterval] { Array(intervals.values) }
+    public var timelineWorkIntervals: [WorkInterval] { Array(workIntervals.values) }
+    public var timelineInputObservationGaps: [InputObservationGap] { Array(inputObservationGaps.values) }
+
+    @discardableResult
+    public mutating func recordWorkInterval(_ interval: WorkInterval) -> Bool {
+        guard interval.knownThrough >= interval.start else { return false }
+        if let old = workIntervals[interval.id] {
+            guard old.start == interval.start, old.isOpen, old != interval,
+                  !interval.isOpen || interval.knownThrough >= old.knownThrough else { return false }
+        }
+        workIntervals[interval.id] = interval
+        revision += 1
+        return true
+    }
+
+    @discardableResult
+    public mutating func recordInputObservationGap(_ gap: InputObservationGap) -> Bool {
+        guard gap.end.map({ $0 >= gap.start }) ?? true else { return false }
+        if let old = inputObservationGaps[gap.id] {
+            guard old.start == gap.start, old.end == nil, gap.end != nil else { return false }
+        }
+        inputObservationGaps[gap.id] = gap
+        revision += 1
+        return true
+    }
+
     @discardableResult
     public mutating func correctInterval(id: UUID, with correction: RestInterval.Correction?, now: Date = Date()) -> Bool {
         guard correction?.isValid(at: now) != false,
@@ -206,21 +249,26 @@ public struct BreakHistory: Codable, Sendable {
     /// Returns `true` when records were actually dropped, so the caller can skip a pointless save.
     @discardableResult
     public mutating func pruneOlderThan(_ dateKey: String) -> Bool {
-        let before = records.count + intervals.count + priorDayCompletions.count
+        let before = retainedRecordCount
         records = records.filter { $0.key >= dateKey }
         priorDayCompletions = priorDayCompletions.filter { $0.key >= dateKey }
         if let cutoff = DailyBreakRecord.date(from: dateKey) {
             intervals = intervals.filter { max($0.value.end, $0.value.displayedBounds.end) >= cutoff }
+            workIntervals = workIntervals.filter { $0.value.isOpen || $0.value.knownThrough >= cutoff }
+            inputObservationGaps = inputObservationGaps.filter { ($0.value.end ?? .distantFuture) >= cutoff }
         }
-        guard records.count + intervals.count + priorDayCompletions.count != before else { return false }
+        guard retainedRecordCount != before else { return false }
         revision += 1
         return true
     }
 
+    private var retainedRecordCount: Int {
+        records.count + intervals.count + priorDayCompletions.count + workIntervals.count + inputObservationGaps.count
+    }
+
     // MARK: - Streak
 
-    public func currentStreak(referenceDate: Date = Date()) -> Int {
-        let calendar = Calendar.current
+    public func currentStreak(referenceDate: Date = Date(), calendar: Calendar = .current) -> Int {
         // Skipped unrecorded days would otherwise walk back forever when no weekday is scheduled.
         guard let oldestKey = records.keys.min() else { return 0 }
         var streak = 0
@@ -228,7 +276,7 @@ public struct BreakHistory: Codable, Sendable {
 
         while true {
             guard let day = calendar.date(byAdding: .day, value: -dayOffset, to: referenceDate) else { break }
-            let key = DailyBreakRecord.dateKey(from: day)
+            let key = DailyBreakRecord.dateKey(from: day, timeZone: calendar.timeZone)
             if key < oldestKey { break }
 
             // Pomodoro tallies with no break read as no record, whoever wrote it: a session stopped
@@ -306,8 +354,12 @@ public struct BreakHistory: Codable, Sendable {
         let window = periodWindow(for: period, referenceDate: referenceDate)
         let startKey = DailyBreakRecord.dateKey(from: window.start)
         let endKey = DailyBreakRecord.dateKey(from: referenceDate)
-        let filtered = records(in: startKey...endKey)
+        return aggregateStats(records: records(in: startKey...endKey), recordedBreakTime: recordedTime(in: window),
+                              referenceDate: referenceDate, calendar: .current)
+    }
 
+    func aggregateStats(records: [DailyBreakRecord], recordedBreakTime: TimeInterval,
+                        referenceDate: Date, calendar: Calendar) -> AggregateStats {
         var totalCompleted = 0
         var totalSkipped = 0
         var totalEscaped = 0
@@ -316,7 +368,7 @@ public struct BreakHistory: Codable, Sendable {
         var activeDays = 0
         var pomodoro = PomodoroTallies()
 
-        for record in filtered {
+        for record in records {
             totalCompleted += record.breaksCompleted
             totalSkipped += record.breaksSkipped
             totalEscaped += record.breaksEscaped
@@ -329,7 +381,7 @@ public struct BreakHistory: Codable, Sendable {
         let total = totalCompleted + totalSkipped + totalEscaped
         let completionRate = total > 0 ? Double(totalCompleted) / Double(total) : 0
 
-        let streak = currentStreak(referenceDate: referenceDate)
+        let streak = currentStreak(referenceDate: referenceDate, calendar: calendar)
 
         return AggregateStats(
             totalCompleted: totalCompleted,
@@ -338,7 +390,7 @@ public struct BreakHistory: Codable, Sendable {
             completionRate: completionRate,
             currentStreak: streak,
             bestStreak: bestStreak,
-            recordedBreakTime: recordedTime(in: window),
+            recordedBreakTime: recordedBreakTime,
             legacyEstimatedBreakTime: legacyEstimatedBreakTime,
             pomodoroEstimatedBreakTime: pomodoroEstimatedBreakTime,
             activeDays: activeDays,

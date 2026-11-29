@@ -50,18 +50,23 @@ public struct DailyBreakRecord: Codable, Sendable, Identifiable, Equatable {
         self.hadActiveSchedule = self.hadActiveSchedule || hasActiveSchedule
     }
 
-    private static let keyFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd"
-        f.locale = Locale(identifier: "en_US_POSIX")
-        return f
-    }()
-
     public static func dateKey(from date: Date) -> String {
-        keyFormatter.string(from: date)
+        dateKey(from: date, timeZone: .current)
+    }
+
+    public static func dateKey(from date: Date, timeZone: TimeZone) -> String {
+        keyStyle(timeZone: timeZone).format(date)
     }
 
     public static func date(from dateKey: String) -> Date? {
-        keyFormatter.date(from: dateKey)
+        date(from: dateKey, timeZone: .current)
+    }
+
+    public static func date(from dateKey: String, timeZone: TimeZone) -> Date? {
+        try? keyStyle(timeZone: timeZone).parse(dateKey)
+    }
+
+    private static func keyStyle(timeZone: TimeZone) -> Date.ISO8601FormatStyle {
+        Date.ISO8601FormatStyle(dateSeparator: .dash, timeZone: timeZone).year().month().day()
     }
 }
