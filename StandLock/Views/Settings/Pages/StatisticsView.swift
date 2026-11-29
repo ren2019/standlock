@@ -42,7 +42,7 @@ struct StatisticsView: View {
     }
 
     private var periodPicker: some View {
-        Picker("Period", selection: Binding(get: { period }, set: selectPeriod)) {
+        Picker("Period", selection: Binding(get: { period }, set: { selectPeriod($0) })) {
             ForEach(StatsPeriod.allCases) { item in
                 Text(item == .today ? LocalizedStringKey("Day") : LocalizedStringKey(item.rawValue))
                     .tag(item)
