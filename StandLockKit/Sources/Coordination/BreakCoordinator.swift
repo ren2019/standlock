@@ -200,7 +200,10 @@ public final class BreakCoordinator {
     private var restObserverConfigured = false
     private var sawSharingDeferral = false
     private var priorDayRound: (id: UUID, day: Date, capAvailable: Bool)?
-    private var rolloverWaitingForCandidate: Date?
+    private var deferredRollover: DeferredRestRollover?
+    private var rolloverDeliveryTask: Task<Void, Never>?
+    private var deferredExplicitRestLog: DeferredExplicitRestLog?
+    private var explicitRestLogTask: Task<Void, Never>?
     public var onStatisticsUpdated: ((BreakStatistics) -> Void)?
     public var onRestInputBoundary: (() -> Void)?
     public var onRestInterval: ((RestInterval) -> Void)?
@@ -346,6 +349,7 @@ public final class BreakCoordinator {
         restTailTimer?.cancel()
         restTailTimer = nil
         finishRestPresentation(at: Date(), evidence: .interruption, outcome: nil)
+        interruptDeferredExplicitRestLog(at: Date())
         restObservation = nil
         inputMonitoringAvailable = false
         presence = DeskPresenceInference()
@@ -406,19 +410,23 @@ public final class BreakCoordinator {
     /// Rolls the daily counters over when the calendar day has changed. Safe to call often --
     /// it is a no-op while the recorded day is still the current one.
     public func refreshDailyRollover(now: Date = Date()) {
-        let dayStart = Calendar.current.startOfDay(for: now)
-        let carriesCandidate = restObservation?.candidate.map {
-            $0.at < dayStart && Calendar.current.isDate($0.at, inSameDayAs: statistics.date)
-        } == true && pendingBreakScheduleID != nil && pendingBreakDate.map { $0 > now } == true
-        let pendingAtBoundary = idleReturnProposal != nil || roundInteraction != nil
-            || (restObserverConfigured && pendingBreakScheduleID != nil && pendingBreakDate.map { $0 <= now } == true)
         guard rolloverIfNeeded(now: now) else { return }
         guard !isPaused, !isSuspended, !isDeferringBreak, !isStartingBreakEarly, currentBreak == nil else { return }
-        if carriesCandidate {
-            rolloverWaitingForCandidate = now
-        } else if !pendingAtBoundary {
-            scheduleNextBreak(now: now)
+        if pendingBreakScheduleID != nil, let due = pendingBreakDate {
+            if due > now {
+                let dayStart = Calendar.current.startOfDay(for: now)
+                let hasEarlierCandidate = restObservation?.candidate.map { $0.at < dayStart } == true
+                let waitsForDelivery = preferences.idleDetectionEnabled && inputMonitoringAvailable && !hasEarlierCandidate
+                    && idleReturnProposal == nil
+                if waitsForDelivery || hasEarlierCandidate || idleReturnProposal != nil || roundInteraction != nil {
+                    deferRestRollover(now: now, dayStart: dayStart, waitsForDelivery: waitsForDelivery)
+                    return
+                }
+            } else if restObserverConfigured || idleReturnProposal != nil || roundInteraction != nil {
+                return
+            }
         }
+        scheduleNextBreak(now: now)
     }
 
     @discardableResult
@@ -584,6 +592,7 @@ public final class BreakCoordinator {
         let date = max(now.addingTimeInterval(TimeInterval(delay)), launchGuard?.notBefore ?? now)
         breakTimer?.cancel()
         isStartingBreakEarly = true
+        clearDeferredRollover()
         pendingBreakDate = date
         eventContinuation.yield(.nextBreakScheduled(date))
         breakTimer = Task {
@@ -731,8 +740,10 @@ public final class BreakCoordinator {
                 let returnDate = self.postponeReturnDate(since: since)
                 if Date() >= returnDate {
                     if source.schedule != nil {
+                        if self.roundInteraction != nil { continue }
                         await self.waitForRestInput(at: returnDate)
                         guard !Task.isCancelled else { return }
+                        if self.roundInteraction != nil { continue }
                     }
                     self.clearPendingBreak()
                     if source.schedule == nil { self.postponedExternal = nil } else { self.postponedSchedule = nil }
@@ -954,7 +965,7 @@ public final class BreakCoordinator {
     /// concludes the poll that was waiting on it.
     private func clearPendingBreak() {
         roundInteraction = nil
-        rolloverWaitingForCandidate = nil
+        clearDeferredRollover()
         finishIdleReturnWithoutCredit()
         if let delayed = returnAfterDue, delayed.roundID == ordinaryRound?.id {
             recordQuietInterval(delayed.observation, until: delayed.at, evidence: .inputEstimate, owner: ordinaryRound)
@@ -1101,6 +1112,7 @@ public final class BreakCoordinator {
         guard pendingBreakDate == date, let round = ordinaryRound else { return }
         if let task = idleReturnTask { await task.value }
         guard !Task.isCancelled, pendingBreakDate == date, ordinaryRound?.id == round.id,
+              deferredRollover == nil,
               let schedule = activeSchedules.first(where: { $0.id == round.scheduleID }) else { return }
         if roundInteraction?.roundID == round.id {
             roundInteraction?.reminder = .init(dueAt: date, processingAt: now)
@@ -1644,12 +1656,12 @@ extension BreakCoordinator {
         guard let interaction = roundInteraction, interaction.id == id else { return }
         roundInteraction = nil
         settleProposedIdleReturn(roundID: interaction.roundID)
-        guard let reminder = interaction.reminder, ordinaryRound?.id == interaction.roundID,
-              pendingBreakDate == reminder.dueAt, !isStartingBreakEarly else {
-            resumeRolloverAfterCandidate()
+        if deferredRollover != nil {
+            resumeDeferredRollover()
             return
         }
-        rolloverWaitingForCandidate = nil
+        guard let reminder = interaction.reminder, ordinaryRound?.id == interaction.roundID,
+              pendingBreakDate == reminder.dueAt, !isStartingBreakEarly else { return }
         breakTimer = Task { [weak self] in
             guard let self else { return }
             await self.waitForRestInput(at: reminder.dueAt)
@@ -1663,7 +1675,8 @@ extension BreakCoordinator {
 
     public func observeRestInput(_ event: RestInputEvent) {
         restObserverConfigured = true
-        defer { resumeRolloverAfterCandidate() }
+        defer { resumeDeferredRollover() }
+        observeDeferredExplicitRestLog(event)
         switch event {
         case .available(let at):
             guard !inputMonitoringAvailable else { return }
@@ -1690,11 +1703,33 @@ extension BreakCoordinator {
         }
     }
 
-    private func resumeRolloverAfterCandidate() {
-        guard let rollover = rolloverWaitingForCandidate, restObservation?.candidate == nil,
+    private func deferRestRollover(now: Date, dayStart: Date, waitsForDelivery: Bool) {
+        clearDeferredRollover()
+        deferredRollover = DeferredRestRollover(date: now, dayStart: dayStart, waitsForDelivery: waitsForDelivery)
+        guard waitsForDelivery else { return }
+        // An input just before midnight may arrive after the daily timer, especially via HID polling.
+        let delay = max(0, (dayStart + RestInputMonitor.maximumDeliveryDelay).timeIntervalSince(now))
+        rolloverDeliveryTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard let self, !Task.isCancelled else { return }
+            self.onRestInputBoundary?()
+            guard !Task.isCancelled else { return }
+            self.deferredRollover?.waitsForDelivery = false
+            self.resumeDeferredRollover()
+        }
+    }
+
+    private func clearDeferredRollover() {
+        rolloverDeliveryTask?.cancel()
+        rolloverDeliveryTask = nil
+        deferredRollover = nil
+    }
+
+    private func resumeDeferredRollover() {
+        guard let rollover = deferredRollover, !rollover.waitsForDelivery,
+              restObservation?.candidate.map({ $0.at < rollover.dayStart }) != true,
               idleReturnProposal == nil, roundInteraction == nil else { return }
-        rolloverWaitingForCandidate = nil
-        scheduleNextBreak(now: rollover)
+        scheduleNextBreak(now: rollover.date)
     }
 
     private func beginRestObservation(at date: Date) {
@@ -1703,6 +1738,7 @@ extension BreakCoordinator {
     }
 
     private func interruptRestObservation(at date: Date) {
+        interruptDeferredExplicitRestLog(at: date)
         if let proposal = idleReturnProposal {
             if date <= proposal.at {
                 clearIdleReturnProposal()
@@ -1768,6 +1804,10 @@ extension BreakCoordinator {
         }
         defer { beginRestObservation(at: latest) }
         guard idleReturnProposal == nil else { return }
+        if let rollover = deferredRollover, earliest >= rollover.dayStart {
+            recordQuietInterval(observation, until: latest, evidence: .inputEstimate)
+            return
+        }
         let roundAndSchedule = restLogOwner(at: earliest)
         if let (round, _) = roundAndSchedule, pendingBreakScheduleID != nil,
            !isDeferringBreak, !isStartingBreakEarly, earliest > round.dueAt {
@@ -1828,9 +1868,15 @@ extension BreakCoordinator {
     private func recordQuietInterval(_ observation: RestObservation, until end: Date,
                                      evidence: RestInterval.Evidence, outcome: RestInterval.Outcome? = nil,
                                      owner: ScheduledRestRound? = nil) {
-        let round = owner ?? restLogOwner(at: end)?.0
-        guard end.timeIntervalSince(observation.quietSince) >= (round?.target ?? Self.unownedRestThreshold) else { return }
-        onRestInterval?(RestInterval(id: observation.id, scheduleID: round?.scheduleID,
+        emitQuietInterval(observation, until: end, evidence: evidence, outcome: outcome,
+                          owner: owner ?? restLogOwner(at: end)?.0)
+    }
+
+    private func emitQuietInterval(_ observation: RestObservation, until end: Date,
+                                   evidence: RestInterval.Evidence, outcome: RestInterval.Outcome?,
+                                   owner: ScheduledRestRound?) {
+        guard end.timeIntervalSince(observation.quietSince) >= (owner?.target ?? Self.unownedRestThreshold) else { return }
+        onRestInterval?(RestInterval(id: observation.id, scheduleID: owner?.scheduleID,
             start: observation.quietSince, end: end, startEvidence: .inputEstimate,
             endEvidence: evidence, outcome: outcome))
     }
@@ -1838,16 +1884,79 @@ extension BreakCoordinator {
     private func recordExplicitRestInput(at date: Date, outcome: RestInterval.Outcome? = nil) {
         let delayed = returnAfterDue.flatMap { $0.roundID == ordinaryRound?.id ? $0 : nil }
         let observation = idleReturnProposal?.observation ?? delayed?.observation ?? restObservation
-        let confirmedAt = idleReturnProposal?.at ?? delayed?.at ?? date
+        let confirmedAt = idleReturnProposal?.at ?? delayed?.at
         let pressedAt = roundInteraction.flatMap { $0.roundID == ordinaryRound?.id ? $0.pressedAt : nil } ?? date
         clearIdleReturnProposal()
         returnAfterDue = nil
         if let observation {
-            recordQuietInterval(observation, until: min(confirmedAt, pressedAt, date),
-                                evidence: .explicitAction, outcome: outcome)
+            let end = min(confirmedAt ?? date, pressedAt, date)
+            let owner = restLogOwner(at: end)?.0
+            let candidateAt = observation.candidate.flatMap { $0.at < end ? $0.at : nil }
+            if confirmedAt == nil, end.timeIntervalSince(observation.quietSince) >= (owner?.target ?? Self.unownedRestThreshold),
+               candidateAt != nil || (inputMonitoringAvailable && onRestInputBoundary != nil) {
+                deferExplicitRestLog(DeferredExplicitRestLog(observation: observation, owner: owner,
+                    cutoff: end, outcome: outcome, candidateAt: candidateAt))
+            } else {
+                emitQuietInterval(observation, until: end, evidence: .explicitAction, outcome: outcome, owner: owner)
+            }
         }
         presence.record(.present(at: date, evidence: .explicitAction))
         beginRestObservation(at: max(date, restObservation?.quietSince ?? date))
+    }
+
+    private func deferExplicitRestLog(_ log: DeferredExplicitRestLog) {
+        interruptDeferredExplicitRestLog(at: log.cutoff)
+        deferredExplicitRestLog = log
+        // A skip owns its round immediately. History still needs the verdict on any earlier input.
+        explicitRestLogTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(RestInputMonitor.maximumVerdictDelay))
+            guard let self, !Task.isCancelled else { return }
+            self.onRestInputBoundary?()
+            guard !Task.isCancelled, let pending = self.deferredExplicitRestLog else { return }
+            if let candidateAt = pending.candidateAt {
+                self.finishDeferredExplicitRestLog(at: candidateAt, evidence: .interruption)
+            } else {
+                self.finishDeferredExplicitRestLog(at: pending.cutoff, evidence: .explicitAction)
+            }
+        }
+    }
+
+    private func observeDeferredExplicitRestLog(_ event: RestInputEvent) {
+        guard let log = deferredExplicitRestLog else { return }
+        switch event {
+        case .candidate(let at, _):
+            guard at >= log.observation.quietSince, at < log.cutoff,
+                  log.candidateAt.map({ at < $0 }) ?? true else { return }
+            deferredExplicitRestLog?.candidateAt = at
+        case .returned(let at):
+            finishExplicitRestLogOnReturn(earliest: at, latest: at, log: log)
+        case .estimatedReturn(let earliest, let latest):
+            finishExplicitRestLogOnReturn(earliest: earliest, latest: latest, log: log)
+        case .rejected(let at):
+            guard log.candidateAt == at else { return }
+            finishDeferredExplicitRestLog(at: log.cutoff, evidence: .explicitAction)
+        case .available, .unavailable:
+            break
+        }
+    }
+
+    private func finishExplicitRestLogOnReturn(earliest: Date, latest: Date, log: DeferredExplicitRestLog) {
+        guard earliest >= log.observation.quietSince, earliest < log.cutoff, earliest <= latest,
+              log.candidateAt.map({ earliest <= $0 }) ?? true else { return }
+        finishDeferredExplicitRestLog(at: min(latest, log.cutoff), evidence: .inputEstimate)
+    }
+
+    private func interruptDeferredExplicitRestLog(at date: Date) {
+        guard let log = deferredExplicitRestLog else { return }
+        finishDeferredExplicitRestLog(at: min(date, log.cutoff, log.candidateAt ?? log.cutoff), evidence: .interruption)
+    }
+
+    private func finishDeferredExplicitRestLog(at end: Date, evidence: RestInterval.Evidence) {
+        guard let log = deferredExplicitRestLog else { return }
+        deferredExplicitRestLog = nil
+        explicitRestLogTask?.cancel()
+        explicitRestLogTask = nil
+        emitQuietInterval(log.observation, until: end, evidence: evidence, outcome: log.outcome, owner: log.owner)
     }
 
     private func canSettle(_ round: ScheduledRestRound, schedule: Schedule, at date: Date) -> Bool {

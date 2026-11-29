@@ -39,6 +39,20 @@ struct RestObservation {
     var candidate: RestReturnCandidate?
 }
 
+struct DeferredRestRollover {
+    let date: Date
+    let dayStart: Date
+    var waitsForDelivery: Bool
+}
+
+struct DeferredExplicitRestLog {
+    let observation: RestObservation
+    let owner: ScheduledRestRound?
+    let cutoff: Date
+    let outcome: RestInterval.Outcome?
+    var candidateAt: Date?
+}
+
 struct RestPresentation {
     let id = UUID()
     let start: Date

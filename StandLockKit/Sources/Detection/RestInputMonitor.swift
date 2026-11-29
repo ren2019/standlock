@@ -6,6 +6,7 @@ import Foundation
 @MainActor
 public final class RestInputMonitor {
     public nonisolated static let maximumDeliveryDelay: TimeInterval = 0.25
+    public nonisolated static let maximumVerdictDelay = maximumDeliveryDelay + RestInputRecognition.confirmationWindow
     private static let pollInterval: TimeInterval = 0.2
     private static let maximumPollGap: TimeInterval = 2
     private static let eventTypes: [CGEventType] = [
