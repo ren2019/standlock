@@ -39,17 +39,19 @@ struct HIDRestInput {
         let previous = samples
         samples = next
         let changes = next.compactMap { type, current -> Change? in
-            guard let old = previous[type], current.count != old.count,
-                  current.lastInput.upperBound >= old.date else { return nil }
+            guard let old = previous[type], current.count != old.count, old.date <= current.date else { return nil }
             let count = current.count &- old.count
+            // The counter confirms input between polls even when Quartz still reports an older timestamp.
+            let inputBounds = current.lastInput.upperBound >= old.date
+                ? current.lastInput : old.date...current.date
             let tapped = tappedInputs.removeValue(forKey: type)
             if let tapped, count <= tapped.count,
-               current.lastInput.lowerBound.addingTimeInterval(-Self.timestampTolerance) <= tapped.latest,
-               tapped.latest <= current.lastInput.upperBound.addingTimeInterval(Self.timestampTolerance) {
+               inputBounds.lowerBound.addingTimeInterval(-Self.timestampTolerance) <= tapped.latest,
+               tapped.latest <= inputBounds.upperBound.addingTimeInterval(Self.timestampTolerance) {
                 return nil
             }
-            let earliest = count == 1 ? max(old.date, current.lastInput.lowerBound) : old.date
-            return Change(type: type, bounds: earliest...current.lastInput.upperBound, count: count)
+            let earliest = count == 1 ? max(old.date, inputBounds.lowerBound) : old.date
+            return Change(type: type, bounds: earliest...inputBounds.upperBound, count: count)
         }
         guard let earliest = changes.map(\.bounds.lowerBound).min(),
               let latest = changes.map(\.bounds.upperBound).min() else { return [] }

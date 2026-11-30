@@ -27,8 +27,8 @@ struct HIDRestInputTests {
         #expect(recognition.flush(at: later + 1) == [.returned(at: first), .returned(at: later)])
     }
 
-    @Test
-    func skipsTapDuplicatesAndBoundsTheFirstOfMultipleEvents() {
+    @Test(arguments: [false, true])
+    func skipsTapDuplicatesAndBoundsTheFirstOfMultipleEvents(keyTimestampLags: Bool) {
         let poll = start + 299.98
         let tappedAt = start + 300
         let latest = start + 300.02
@@ -37,8 +37,9 @@ struct HIDRestInputTests {
         _ = hid.consume([.keyDown: initial, .mouseMoved: initial])
         hid.recordTap(type: .keyDown, at: tappedAt)
 
+        let keyTimestamp = keyTimestampLags ? start : tappedAt
         let changes = hid.consume([
-            .keyDown: sample(at: latest, count: 11, input: tappedAt...tappedAt),
+            .keyDown: sample(at: latest, count: 11, input: keyTimestamp...keyTimestamp),
             .mouseMoved: sample(at: latest, count: 12, input: latest...latest),
         ])
         var recognition = RestInputRecognition()
@@ -49,6 +50,26 @@ struct HIDRestInputTests {
             .keyDown: sample(at: latest + 1, count: 11, input: tappedAt...tappedAt),
             .mouseMoved: sample(at: latest + 1, count: 12, input: latest...latest),
         ]).isEmpty)
+    }
+
+    @Test(arguments: [CGEventType.keyDown, .mouseMoved])
+    func countsLocalInputWhenTheSystemTimestampLagsTheCounter(type: CGEventType) {
+        let previousPoll = start + 900
+        let currentPoll = previousPoll + 0.2
+        let staleTimestamp = currentPoll - 0.6
+        let count: UInt32 = type == .keyDown ? 11 : 30
+        var hid = HIDRestInput()
+        var recognition = RestInputRecognition()
+        _ = hid.consume([type: sample(at: previousPoll, count: 10, input: start...start)])
+
+        let changes = hid.consume([type: sample(at: currentPoll, count: count, input: staleTimestamp...staleTimestamp)])
+
+        #expect(replay(changes, through: &recognition) == [
+            .candidate(at: previousPoll, expiresAt: currentPoll + RestInputRecognition.confirmationWindow)
+        ])
+        #expect(recognition.flush(at: currentPoll + 1) == [
+            .estimatedReturn(earliest: previousPoll, latest: currentPoll)
+        ])
     }
 
     private func sample(at date: Date, count: UInt32, input: ClosedRange<Date>) -> HIDRestInput.Sample {
