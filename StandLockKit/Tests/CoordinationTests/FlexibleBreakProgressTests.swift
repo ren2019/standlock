@@ -39,6 +39,64 @@ struct FlexibleBreakProgressTests {
     }
 
     @Test
+    func aReturnAfterTheDeadlineCompletesTheRestWithoutAFullscreenReminder() async throws {
+        let locker = MockLocker()
+        let coordinator = BreakCoordinator(scheduler: MockScheduler(), detector: MockDetector(), locker: locker)
+        defer { coordinator.stop() }
+        let due = Date() - 1
+        let returnedAt = due + 0.1
+        coordinator.start(with: [], preferences: AppPreferences(
+            idleDetectionEnabled: true, workScheduleMode: .flexible,
+            flexibleWork: FlexibleWorkSettings(breakInterval: 2400, breakDuration: 660)
+        ), now: due - 2400)
+        coordinator.startWork(now: due - 2400)
+        coordinator.observeRestInput(.available(at: due - 720))
+        coordinator.observeRestInput(.returned(at: returnedAt))
+        coordinator.observeRestInput(.returned(at: returnedAt + 0.1))
+        var recordedRest: [RestInterval] = []
+        coordinator.onRestInterval = { recordedRest.append($0) }
+
+        await coordinator.scheduledBreakDue(at: due, context: .clear, processingAt: Date())
+
+        #expect(locker.showCount == 0)
+        #expect(coordinator.currentStatistics.breaksCompleted == 1)
+        #expect(coordinator.localStatus().nextBreakAt == returnedAt + 2400)
+        #expect(recordedRest.count == 1)
+        #expect(recordedRest.first?.end == returnedAt)
+        #expect(recordedRest.first?.outcome == .completed)
+    }
+
+    @Test
+    func theScheduledTimerWaitsForARecentReturnBeforeShowingACompletedBreak() async throws {
+        let locker = MockLocker()
+        let coordinator = BreakCoordinator(scheduler: MockScheduler(), detector: MockDetector(), locker: locker)
+        defer { coordinator.stop() }
+        let due = Date() + 0.05
+        let returnedAt = due + 0.1
+        coordinator.start(with: [], preferences: AppPreferences(
+            idleDetectionEnabled: true, workScheduleMode: .flexible,
+            flexibleWork: FlexibleWorkSettings(breakInterval: 2400, breakDuration: 660)
+        ), now: due - 2400)
+        coordinator.startWork(now: due - 2400)
+        coordinator.observeRestInput(.available(at: due - 720))
+        var expiresAt: Date?
+        coordinator.onRestInputBoundary = { [weak coordinator] in
+            if let expiresAt {
+                if Date() >= expiresAt { coordinator?.observeRestInput(.returned(at: returnedAt)) }
+            } else {
+                let deadline = Date() + 0.1
+                expiresAt = deadline
+                coordinator?.observeRestInput(.candidate(at: returnedAt, expiresAt: deadline))
+            }
+        }
+
+        try #require(await waitUntil { locker.isShowing || coordinator.currentStatistics.breaksCompleted == 1 })
+        #expect(locker.showCount == 0)
+        #expect(coordinator.currentStatistics.breaksCompleted == 1)
+        #expect(coordinator.localStatus().nextBreakAt == returnedAt + 2400)
+    }
+
+    @Test
     func longBreakKeepsItsFifteenMinuteTarget() async throws {
         let locker = MockLocker()
         let detector = MockDetector()

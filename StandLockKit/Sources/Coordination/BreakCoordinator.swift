@@ -1127,6 +1127,14 @@ public final class BreakCoordinator {
 
     func scheduledBreakDue(at date: Date, context: DetectionContext, processingAt now: Date = Date()) async {
         guard pendingBreakDate == date, let round = ordinaryRound else { return }
+        // A return just after the deadline can still reach us before we show the break screen.
+        if round.scheduleID == FlexibleWorkSettings.scheduleID, preferences.idleDetectionEnabled,
+           returnAfterDue == nil, let observation = restObservation,
+           let candidate = observation.candidate, candidate.at > date, candidate.at <= now,
+           eligibleQuietTime(since: observation.quietSince, until: date, round: round, schedule: flexibleSchedule)
+             >= max(round.target, Self.minimumIdleCredit) {
+            await waitForRestInput(at: candidate.at)
+        }
         if let task = idleReturnTask { await task.value }
         guard !Task.isCancelled, pendingBreakDate == date, ordinaryRound?.id == round.id,
               deferredRollover == nil,
@@ -1214,11 +1222,7 @@ public final class BreakCoordinator {
 
         if fullCredit {
             if let schedule, let round = ordinaryRound {
-                if schedule.id == FlexibleWorkSettings.scheduleID {
-                    if let delayedReturn {
-                        recordQuietInterval(delayedReturn.observation, until: delayedReturn.at, evidence: .inputEstimate,
-                                    owner: ordinaryRound)
-                    }
+                if schedule.id == FlexibleWorkSettings.scheduleID, delayedReturn == nil {
                     advanceScheduledBreak(for: schedule)
                     presentBreak(for: source, context: context, canPostpone: false, idleCredit: idleCredit)
                 } else {
