@@ -132,12 +132,13 @@ struct OrdinaryRestTests {
         mode: WorkScheduleMode, scenario: (ReturnBeforeLock, Bool)
     ) async throws {
         let (timing, pressed) = scenario
-        let start = Date()
+        let start = Calendar.current.startOfDay(for: Date()) + 12 * 3600
         let (coordinator, _, locker, log) = coordinatorWithInterval()
         defer { coordinator.stop() }
         let preferences = AppPreferences(idleDetectionEnabled: true, workScheduleMode: mode,
             flexibleWork: FlexibleWorkSettings(breakInterval: 2400, breakDuration: 300))
-        coordinator.start(with: [makeSchedule(breakInterval: 2400, breakDuration: 300)], preferences: preferences, now: start)
+        coordinator.start(with: [makeSchedule(breakInterval: 2400, breakDuration: 300)], preferences: preferences,
+                          statistics: BreakStatistics(date: start), now: start)
         if mode == .flexible { coordinator.startWork(now: start) }
         let due = try #require(coordinator.localStatus(now: start).nextBreakAt)
         let returned = timing == .beforeReminder ? start + 360 : due + 0.1
