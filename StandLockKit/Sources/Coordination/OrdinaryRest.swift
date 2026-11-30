@@ -26,6 +26,7 @@ struct ConfirmedRestReturn {
     let schedule: Schedule
     let observation: RestObservation
     let at: Date
+    let completedAt: Date
 }
 
 struct RestReturnCandidate {

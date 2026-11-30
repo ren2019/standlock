@@ -121,29 +121,45 @@ struct OrdinaryRestTests {
         #expect(log.records.first?.recordedRange?.duration == 360)
     }
 
-    @Test(arguments: [false, true])
-    func lockingAfterConfirmedReturnSettlesItOnce(pressed: Bool) throws {
+    enum ReturnBeforeLock: CaseIterable {
+        case beforeReminder, afterReminder, shortRestAfterReminder
+    }
+
+    @Test(arguments: [WorkScheduleMode.fixed, .flexible], ReturnBeforeLock.allCases.flatMap { timing in
+        [false, true].map { (timing, $0) }
+    })
+    func lockingAfterConfirmedReturnSettlesEligibleRestOnce(
+        mode: WorkScheduleMode, scenario: (ReturnBeforeLock, Bool)
+    ) async throws {
+        let (timing, pressed) = scenario
         let start = Date()
         let (coordinator, _, locker, log) = coordinatorWithInterval()
         defer { coordinator.stop() }
-        coordinator.start(with: [makeSchedule(breakInterval: 2400, breakDuration: 300)],
-                          preferences: AppPreferences(idleDetectionEnabled: true), now: start)
-        coordinator.observeRestInput(.available(at: start))
-        let returned = start + 360
+        let preferences = AppPreferences(idleDetectionEnabled: true, workScheduleMode: mode,
+            flexibleWork: FlexibleWorkSettings(breakInterval: 2400, breakDuration: 300))
+        coordinator.start(with: [makeSchedule(breakInterval: 2400, breakDuration: 300)], preferences: preferences, now: start)
+        if mode == .flexible { coordinator.startWork(now: start) }
+        let due = try #require(coordinator.localStatus(now: start).nextBreakAt)
+        let returned = timing == .beforeReminder ? start + 360 : due + 0.1
+        let completed = timing != .shortRestAfterReminder
+        coordinator.observeRestInput(.available(at: returned - (completed ? 360 : 240)))
         let round = try #require(coordinator.pendingBreakTarget)
         let interaction = pressed ? coordinator.beginRoundInteraction(target: round, at: returned) : nil
         coordinator.observeRestInput(.returned(at: returned))
         coordinator.handleScreenLock(now: returned + 0.1)
         coordinator.handleScreenLock(now: returned + 0.2)
         if let interaction { coordinator.finishRoundInteraction(interaction) }
+        await coordinator.scheduledBreakDue(at: due, context: .clear, processingAt: returned + 0.25)
 
-        #expect(coordinator.currentStatistics.breaksCompleted == 1)
+        #expect(coordinator.currentStatistics.breaksCompleted == (completed ? 1 : 0))
         #expect(coordinator.currentStatistics.breaksSkipped == 0)
-        #expect(!locker.isShowing)
+        #expect(locker.showCount == 0)
         #expect(coordinator.localStatus(now: returned + 1).nextBreakAt == nil)
-        #expect(log.records.count == 1)
-        #expect(log.records.first?.end == returned)
-        #expect(log.records.first?.outcome == .completed)
+        #expect(log.records.count == (completed ? 1 : 0))
+        if completed {
+            #expect(log.records.first?.end == returned)
+            #expect(log.records.first?.outcome == .completed)
+        }
     }
 
     @Test

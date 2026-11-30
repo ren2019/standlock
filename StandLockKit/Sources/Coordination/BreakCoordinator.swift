@@ -500,10 +500,12 @@ public final class BreakCoordinator {
             pomodoro = session
         }
         suspendedAt = suspendedAt ?? now
-        cancelAndDismissIfShowing(now: now)
-        if let confirmedReturn {
-            settleIdleRound(confirmedReturn.round, schedule: confirmedReturn.schedule, at: confirmedReturn.at,
+        if let confirmedReturn = confirmedReturn ?? confirmedLateReturnForSuspension(at: now) {
+            returnAfterDue = nil
+            settleIdleRound(confirmedReturn.round, schedule: confirmedReturn.schedule, at: confirmedReturn.completedAt,
                             returnAt: confirmedReturn.at, observation: confirmedReturn.observation)
+        } else {
+            cancelAndDismissIfShowing(now: now)
         }
         if usesFlexibleWork && pomodoro == nil { eventContinuation.yield(.scheduleIdle) }
     }
@@ -1165,13 +1167,16 @@ public final class BreakCoordinator {
 
         let duration = breakDuration(for: source)
         let requiredCredit = max(duration, Self.minimumIdleCredit)
-        let quietSince = delayedReturn?.observation.quietSince ?? restObservation?.quietSince
-        var credit = (seconds: idleCredit(for: source, context: context, at: effectiveAt, early: early,
-                                         quietSince: quietSince), at: effectiveAt)
-        if credit.seconds < requiredCredit, schedule?.id == FlexibleWorkSettings.scheduleID,
-           let firstInput = delayedReturn?.earliest {
-            let seconds = idleCredit(for: source, context: context, at: firstInput, early: early, quietSince: quietSince)
-            if seconds >= requiredCredit { credit = (seconds, firstInput) }
+        let credit: (seconds: TimeInterval, at: Date)
+        if !early, let schedule, let round = ordinaryRound {
+            credit = scheduledIdleCredit(for: round, schedule: schedule, at: effectiveAt,
+                quietSince: delayedReturn?.observation.quietSince ?? restObservation?.quietSince,
+                firstInput: delayedReturn?.earliest)
+        } else if !early, schedule == nil, preferences.idleDetectionEnabled, !isFocusCover(source),
+                  context.idleDuration >= Self.minimumIdleCredit {
+            credit = (context.idleDuration, effectiveAt)
+        } else {
+            credit = (0, effectiveAt)
         }
         if let schedule, let round = ordinaryRound, !canSettle(round, schedule: schedule, at: credit.at) {
             scheduleNextBreak(now: now)
@@ -1256,17 +1261,16 @@ public final class BreakCoordinator {
         presentBreak(for: source, context: context, canPostpone: true, idleCredit: credit.seconds)
     }
 
-    private func idleCredit(for source: BreakSource, context: DetectionContext, at date: Date, early: Bool,
-                            quietSince: Date?) -> TimeInterval {
-        guard !early, preferences.idleDetectionEnabled, !isFocusCover(source) else { return 0 }
-        let credit: TimeInterval
-        if let schedule = source.schedule {
-            guard let round = ordinaryRound, let quietSince else { return 0 }
-            credit = eligibleQuietTime(since: quietSince, until: date, round: round, schedule: schedule)
-        } else {
-            credit = context.idleDuration
+    private func scheduledIdleCredit(for round: ScheduledRestRound, schedule: Schedule, at date: Date,
+                                     quietSince: Date?, firstInput: Date?) -> (seconds: TimeInterval, at: Date) {
+        guard preferences.idleDetectionEnabled, let quietSince else { return (0, date) }
+        let credit = eligibleQuietTime(since: quietSince, until: date, round: round, schedule: schedule)
+        let requiredCredit = max(round.target, Self.minimumIdleCredit)
+        if credit < requiredCredit, schedule.id == FlexibleWorkSettings.scheduleID, let firstInput {
+            let afterDue = eligibleQuietTime(since: quietSince, until: firstInput, round: round, schedule: schedule)
+            if afterDue >= requiredCredit { return (afterDue, firstInput) }
         }
-        return credit >= Self.minimumIdleCredit ? credit : 0
+        return (credit >= Self.minimumIdleCredit ? credit : 0, date)
     }
 
     private func advanceScheduledBreak(for schedule: Schedule) {
@@ -1869,7 +1873,8 @@ extension BreakCoordinator {
     }
 
     private func proposeIdleReturn(_ round: ScheduledRestRound, schedule: Schedule, observation: RestObservation, at date: Date) {
-        idleReturnProposal = ConfirmedRestReturn(round: round, schedule: schedule, observation: observation, at: date)
+        idleReturnProposal = ConfirmedRestReturn(round: round, schedule: schedule, observation: observation,
+                                               at: date, completedAt: date)
         guard roundInteraction?.roundID != round.id else { return }
         idleReturnTask = Task { [weak self] in
             guard !Task.isCancelled else { return }
@@ -1877,11 +1882,23 @@ extension BreakCoordinator {
         }
     }
 
+    private func confirmedLateReturnForSuspension(at now: Date) -> ConfirmedRestReturn? {
+        guard let delayed = returnAfterDue, let round = ordinaryRound, delayed.roundID == round.id,
+              let schedule = activeSchedules.first(where: { $0.id == round.scheduleID }) else { return nil }
+        let credit = scheduledIdleCredit(for: round, schedule: schedule, at: round.dueAt,
+                                         quietSince: delayed.observation.quietSince, firstInput: delayed.earliest)
+        guard credit.seconds >= max(round.target, Self.minimumIdleCredit) else { return nil }
+        rolloverIfNeeded(now: now)
+        guard canSettle(round, schedule: schedule, at: credit.at) else { return nil }
+        return ConfirmedRestReturn(round: round, schedule: schedule, observation: delayed.observation,
+                                   at: delayed.at, completedAt: credit.at)
+    }
+
     private func settleProposedIdleReturn(roundID: UUID) {
         guard let proposal = idleReturnProposal, proposal.round.id == roundID,
               roundInteraction?.roundID != roundID, pendingBreakTarget == roundID else { return }
         clearIdleReturnProposal()
-        settleIdleRound(proposal.round, schedule: proposal.schedule, at: proposal.at, returnAt: proposal.at,
+        settleIdleRound(proposal.round, schedule: proposal.schedule, at: proposal.completedAt, returnAt: proposal.at,
                         observation: proposal.observation)
     }
 
