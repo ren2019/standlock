@@ -1171,7 +1171,7 @@ public final class BreakCoordinator {
         if !early, let schedule, let round = ordinaryRound {
             credit = scheduledIdleCredit(for: round, schedule: schedule, at: effectiveAt,
                 quietSince: delayedReturn?.observation.quietSince ?? restObservation?.quietSince,
-                firstInput: delayedReturn?.earliest)
+                firstInput: schedule.id == FlexibleWorkSettings.scheduleID ? delayedReturn?.earliest : nil)
         } else if !early, schedule == nil, preferences.idleDetectionEnabled, !isFocusCover(source),
                   context.idleDuration >= Self.minimumIdleCredit {
             credit = (context.idleDuration, effectiveAt)
@@ -1266,7 +1266,7 @@ public final class BreakCoordinator {
         guard preferences.idleDetectionEnabled, let quietSince else { return (0, date) }
         let credit = eligibleQuietTime(since: quietSince, until: date, round: round, schedule: schedule)
         let requiredCredit = max(round.target, Self.minimumIdleCredit)
-        if credit < requiredCredit, schedule.id == FlexibleWorkSettings.scheduleID, let firstInput {
+        if credit < requiredCredit, let firstInput {
             let afterDue = eligibleQuietTime(since: quietSince, until: firstInput, round: round, schedule: schedule)
             if afterDue >= requiredCredit { return (afterDue, firstInput) }
         }

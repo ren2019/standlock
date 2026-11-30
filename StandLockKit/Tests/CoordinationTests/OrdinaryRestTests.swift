@@ -122,7 +122,7 @@ struct OrdinaryRestTests {
     }
 
     enum ReturnBeforeLock: CaseIterable {
-        case beforeReminder, afterReminder, shortRestAfterReminder
+        case beforeReminder, afterReminder, qualifiesAfterReminder, shortRestAfterReminder
     }
 
     @Test(arguments: [WorkScheduleMode.fixed, .flexible], ReturnBeforeLock.allCases.flatMap { timing in
@@ -143,7 +143,12 @@ struct OrdinaryRestTests {
         let due = try #require(coordinator.localStatus(now: start).nextBreakAt)
         let returned = timing == .beforeReminder ? start + 360 : due + 0.1
         let completed = timing != .shortRestAfterReminder
-        coordinator.observeRestInput(.available(at: returned - (completed ? 360 : 240)))
+        let quietTime: TimeInterval = switch timing {
+        case .beforeReminder, .afterReminder: 360
+        case .qualifiesAfterReminder: 300.05
+        case .shortRestAfterReminder: 240
+        }
+        coordinator.observeRestInput(.available(at: returned - quietTime))
         let round = try #require(coordinator.pendingBreakTarget)
         let interaction = pressed ? coordinator.beginRoundInteraction(target: round, at: returned) : nil
         coordinator.observeRestInput(.returned(at: returned))
