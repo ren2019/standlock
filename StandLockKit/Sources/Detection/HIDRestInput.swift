@@ -35,15 +35,19 @@ struct HIDRestInput {
         tappedInputs[type] = tapped
     }
 
-    mutating func consume(_ next: [CGEventType: Sample]) -> [Measurement] {
+    mutating func consume(_ next: [CGEventType: Sample], tapIsActive: Bool = false) -> [Measurement] {
         let previous = samples
         samples = next
         let changes = next.compactMap { type, current -> Change? in
             guard let old = previous[type], current.count != old.count, old.date <= current.date else { return nil }
             let count = current.count &- old.count
-            // The counter confirms input between polls even when Quartz still reports an older timestamp.
-            let inputBounds = current.lastInput.upperBound >= old.date
-                ? current.lastInput : old.date...current.date
+            let inputBounds: ClosedRange<Date>
+            if current.lastInput.upperBound >= old.date {
+                inputBounds = current.lastInput
+            } else {
+                guard !tapIsActive else { return nil }
+                inputBounds = old.date...current.date
+            }
             let tapped = tappedInputs.removeValue(forKey: type)
             if let tapped, count <= tapped.count,
                inputBounds.lowerBound.addingTimeInterval(-Self.timestampTolerance) <= tapped.latest,

@@ -41,7 +41,7 @@ struct HIDRestInputTests {
         let changes = hid.consume([
             .keyDown: sample(at: latest, count: 11, input: keyTimestamp...keyTimestamp),
             .mouseMoved: sample(at: latest, count: 12, input: latest...latest),
-        ])
+        ], tapIsActive: true)
         var recognition = RestInputRecognition()
         let pending = replay(changes, through: &recognition)
         #expect(pending == [.candidate(at: poll, expiresAt: latest + RestInputRecognition.confirmationWindow)])
@@ -70,6 +70,27 @@ struct HIDRestInputTests {
         #expect(recognition.flush(at: currentPoll + 1) == [
             .estimatedReturn(earliest: previousPoll, latest: currentPoll)
         ])
+    }
+
+    @Test(arguments: [CGEventType.keyDown, .mouseMoved])
+    func anActiveTapKeepsItsPreciseVerdictWhenTheCounterTimestampLags(type: CGEventType) {
+        let previousPoll = start + 900
+        let currentPoll = previousPoll + 0.2
+        let inputAt = previousPoll + 0.1
+        let staleTimestamp = currentPoll - 0.6
+        let isIntentional = type == .keyDown
+        var hid = HIDRestInput()
+        var recognition = RestInputRecognition()
+        _ = hid.consume([type: sample(at: previousPoll, count: 10, input: start...start)], tapIsActive: true)
+
+        let measurements = hid.consume([type: sample(at: currentPoll, count: 11, input: staleTimestamp...staleTimestamp)],
+                                       tapIsActive: true)
+        _ = replay(measurements, through: &recognition)
+        hid.recordTap(type: type, at: inputAt)
+        _ = recognition.observe(earliest: inputAt, latest: inputAt, isIntentional: isIntentional)
+
+        let outcome: RestInputEvent = isIntentional ? .returned(at: inputAt) : .rejected(at: inputAt)
+        #expect(recognition.flush(at: currentPoll + 1) == [outcome])
     }
 
     private func sample(at date: Date, count: UInt32, input: ClosedRange<Date>) -> HIDRestInput.Sample {

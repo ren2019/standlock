@@ -142,7 +142,7 @@ public final class RestInputMonitor {
         if lastPoll == nil { receive?(.available(at: now)) }
         lastPoll = now
 
-        for measurement in hid.consume(samples) {
+        for measurement in hid.consume(samples, tapIsActive: tap != nil) {
             publish(earliest: measurement.bounds.lowerBound, latest: measurement.bounds.upperBound,
                     isIntentional: measurement.isIntentional)
         }
