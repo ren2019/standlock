@@ -77,7 +77,7 @@ struct FlexibleBreakProgressTests {
         let coordinator = BreakCoordinator(scheduler: MockScheduler(), detector: MockDetector(), locker: locker)
         defer { coordinator.stop() }
         let due = Date() + 0.05
-        let movementAt = due + 0.05
+        let movementAt = due + 0.2
         let movementExpiresAt = movementAt + RestInputRecognition.confirmationWindow
         let returnedAt = scenario == .replacesRejectedMovement ? movementExpiresAt + 0.025 : due + 0.1
         coordinator.start(with: [], preferences: AppPreferences(
@@ -164,6 +164,33 @@ struct FlexibleBreakProgressTests {
         coordinator.observeRestInput(.unavailable(at: midnight + 1))
         await coordinator.scheduledBreakDue(at: next, context: .clear, processingAt: next)
         #expect(locker.lastFlexibleProgress?.targetDuration == 900)
+    }
+
+    @Test
+    func aRestThatFirstQualifiesAfterMidnightUsesTheNewDaysCap() async {
+        let midnight = Calendar.current.startOfDay(for: Date() + 86400)
+        let due = midnight - 0.125
+        let returnedAt = midnight + 0.125
+        let locker = MockLocker()
+        let coordinator = BreakCoordinator(scheduler: MockScheduler(), detector: MockDetector(), locker: locker)
+        defer { coordinator.stop() }
+        let preferences = AppPreferences(workScheduleMode: .flexible, flexibleWork: FlexibleWorkSettings(
+            breakInterval: 2400, breakDuration: 300, dailyBreakCap: 1
+        ))
+        coordinator.start(with: [], preferences: preferences, statistics: BreakStatistics(date: due - 2400),
+                          now: due - 2400)
+        var priorDayCompletions: [Date] = []
+        coordinator.onPriorDayCompletion = { _, completedAt in priorDayCompletions.append(completedAt) }
+        coordinator.startWork(now: due - 2400)
+        coordinator.observeRestInput(.available(at: returnedAt - 300))
+        coordinator.observeRestInput(.returned(at: returnedAt))
+
+        await coordinator.scheduledBreakDue(at: due, context: .clear, processingAt: midnight + 0.5)
+
+        #expect(locker.showCount == 0)
+        #expect(priorDayCompletions.isEmpty)
+        #expect(coordinator.currentStatistics.breaksCompleted == 1)
+        #expect(coordinator.localStatus(now: midnight + 1).nextBreakAt == nil)
     }
 
     @Test

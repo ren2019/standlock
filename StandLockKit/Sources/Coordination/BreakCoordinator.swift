@@ -1127,10 +1127,10 @@ public final class BreakCoordinator {
 
     func scheduledBreakDue(at date: Date, context: DetectionContext, processingAt now: Date = Date()) async {
         guard pendingBreakDate == date, let round = ordinaryRound else { return }
-        let lastVerdictAt = now + RestInputMonitor.maximumVerdictDelay
+        let lastReturnAt = now + RestInputMonitor.maximumVerdictDelay
         while round.scheduleID == FlexibleWorkSettings.scheduleID, preferences.idleDetectionEnabled,
               ordinaryRound?.id == round.id, returnAfterDue == nil, let observation = restObservation,
-              let candidate = observation.candidate, candidate.at > date, candidate.expiresAt <= lastVerdictAt,
+              let candidate = observation.candidate, candidate.at > date, candidate.at <= lastReturnAt,
               eligibleQuietTime(since: observation.quietSince, until: candidate.at, round: round,
                                 schedule: flexibleSchedule) >= max(round.target, Self.minimumIdleCredit) {
             let remaining = candidate.expiresAt.timeIntervalSinceNow
@@ -1163,17 +1163,21 @@ public final class BreakCoordinator {
         clearPendingBreak()
         rolloverIfNeeded(now: now)
 
-        if let schedule, let round = ordinaryRound,
-           !canSettle(round, schedule: schedule, at: effectiveAt) {
+        let duration = breakDuration(for: source)
+        let requiredCredit = max(duration, Self.minimumIdleCredit)
+        let quietSince = delayedReturn?.observation.quietSince ?? restObservation?.quietSince
+        var credit = (seconds: idleCredit(for: source, context: context, at: effectiveAt, early: early,
+                                         quietSince: quietSince), at: effectiveAt)
+        if credit.seconds < requiredCredit, schedule?.id == FlexibleWorkSettings.scheduleID,
+           let firstInput = delayedReturn?.earliest {
+            let seconds = idleCredit(for: source, context: context, at: firstInput, early: early, quietSince: quietSince)
+            if seconds >= requiredCredit { credit = (seconds, firstInput) }
+        }
+        if let schedule, let round = ordinaryRound, !canSettle(round, schedule: schedule, at: credit.at) {
             scheduleNextBreak(now: now)
             return
         }
-        let creditThrough = schedule?.id == FlexibleWorkSettings.scheduleID
-            ? delayedReturn?.earliest ?? effectiveAt : effectiveAt
-        let idleCredit = idleCredit(for: source, context: context, at: creditThrough, early: early,
-                                    quietSince: delayedReturn?.observation.quietSince ?? restObservation?.quietSince)
-        let duration = breakDuration(for: source)
-        let fullCredit = idleCredit >= max(duration, Self.minimumIdleCredit)
+        let fullCredit = credit.seconds >= requiredCredit
         if schedule != nil {
             sawSharingDeferral = (wasDeferring && sawSharingDeferral) ||
                 (context.screenSharingActive && preferences.screenSharingDetectionEnabled)
@@ -1230,9 +1234,9 @@ public final class BreakCoordinator {
             if let schedule, let round = ordinaryRound {
                 if schedule.id == FlexibleWorkSettings.scheduleID, delayedReturn == nil {
                     advanceScheduledBreak(for: schedule)
-                    presentBreak(for: source, context: context, canPostpone: false, idleCredit: idleCredit)
+                    presentBreak(for: source, context: context, canPostpone: false, idleCredit: credit.seconds)
                 } else {
-                    settleIdleRound(round, schedule: schedule, at: effectiveAt, returnAt: delayedReturn?.at,
+                    settleIdleRound(round, schedule: schedule, at: credit.at, returnAt: delayedReturn?.at,
                                     observation: delayedReturn?.observation ?? restObservation)
                 }
             } else if schedule == nil {
@@ -1249,7 +1253,7 @@ public final class BreakCoordinator {
                                     owner: ordinaryRound)
         }
         if let schedule { advanceScheduledBreak(for: schedule) }
-        presentBreak(for: source, context: context, canPostpone: true, idleCredit: idleCredit)
+        presentBreak(for: source, context: context, canPostpone: true, idleCredit: credit.seconds)
     }
 
     private func idleCredit(for source: BreakSource, context: DetectionContext, at date: Date, early: Bool,
