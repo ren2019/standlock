@@ -197,7 +197,7 @@ public final class BreakCoordinator {
     private var idleReturnProposal: ConfirmedRestReturn?
     private var idleReturnTask: Task<Void, Never>?
     private var presence = DeskPresenceInference()
-    private var returnAfterDue: (roundID: UUID, observation: RestObservation, at: Date)?
+    private var returnAfterDue: (roundID: UUID, observation: RestObservation, earliest: Date, at: Date)?
     private var waitingForRestReturn: RestReturnWait?
     private var restTailTimer: Task<Void, Never>?
     private var inputMonitoringAvailable = false
@@ -1127,6 +1127,18 @@ public final class BreakCoordinator {
 
     func scheduledBreakDue(at date: Date, context: DetectionContext, processingAt now: Date = Date()) async {
         guard pendingBreakDate == date, let round = ordinaryRound else { return }
+        let lastReturnAt = now + RestInputMonitor.maximumVerdictDelay
+        while round.scheduleID == FlexibleWorkSettings.scheduleID, preferences.idleDetectionEnabled,
+              ordinaryRound?.id == round.id, returnAfterDue == nil, let observation = restObservation,
+              let candidate = observation.candidate, candidate.at > date, candidate.at <= lastReturnAt,
+              eligibleQuietTime(since: observation.quietSince, until: candidate.at, round: round,
+                                schedule: flexibleSchedule) >= max(round.target, Self.minimumIdleCredit) {
+            let remaining = candidate.expiresAt.timeIntervalSinceNow
+            guard remaining > 0 else { break }
+            try? await Task.sleep(for: .seconds(remaining))
+            guard !Task.isCancelled else { return }
+            onRestInputBoundary?()
+        }
         if let task = idleReturnTask { await task.value }
         guard !Task.isCancelled, pendingBreakDate == date, ordinaryRound?.id == round.id,
               deferredRollover == nil,
@@ -1151,15 +1163,21 @@ public final class BreakCoordinator {
         clearPendingBreak()
         rolloverIfNeeded(now: now)
 
-        if let schedule, let round = ordinaryRound,
-           !canSettle(round, schedule: schedule, at: effectiveAt) {
+        let duration = breakDuration(for: source)
+        let requiredCredit = max(duration, Self.minimumIdleCredit)
+        let quietSince = delayedReturn?.observation.quietSince ?? restObservation?.quietSince
+        var credit = (seconds: idleCredit(for: source, context: context, at: effectiveAt, early: early,
+                                         quietSince: quietSince), at: effectiveAt)
+        if credit.seconds < requiredCredit, schedule?.id == FlexibleWorkSettings.scheduleID,
+           let firstInput = delayedReturn?.earliest {
+            let seconds = idleCredit(for: source, context: context, at: firstInput, early: early, quietSince: quietSince)
+            if seconds >= requiredCredit { credit = (seconds, firstInput) }
+        }
+        if let schedule, let round = ordinaryRound, !canSettle(round, schedule: schedule, at: credit.at) {
             scheduleNextBreak(now: now)
             return
         }
-        let idleCredit = idleCredit(for: source, context: context, at: effectiveAt, early: early,
-                                    quietSince: delayedReturn?.observation.quietSince ?? restObservation?.quietSince)
-        let duration = breakDuration(for: source)
-        let fullCredit = idleCredit >= max(duration, Self.minimumIdleCredit)
+        let fullCredit = credit.seconds >= requiredCredit
         if schedule != nil {
             sawSharingDeferral = (wasDeferring && sawSharingDeferral) ||
                 (context.screenSharingActive && preferences.screenSharingDetectionEnabled)
@@ -1214,15 +1232,11 @@ public final class BreakCoordinator {
 
         if fullCredit {
             if let schedule, let round = ordinaryRound {
-                if schedule.id == FlexibleWorkSettings.scheduleID {
-                    if let delayedReturn {
-                        recordQuietInterval(delayedReturn.observation, until: delayedReturn.at, evidence: .inputEstimate,
-                                    owner: ordinaryRound)
-                    }
+                if schedule.id == FlexibleWorkSettings.scheduleID, delayedReturn == nil {
                     advanceScheduledBreak(for: schedule)
-                    presentBreak(for: source, context: context, canPostpone: false, idleCredit: idleCredit)
+                    presentBreak(for: source, context: context, canPostpone: false, idleCredit: credit.seconds)
                 } else {
-                    settleIdleRound(round, schedule: schedule, at: effectiveAt, returnAt: delayedReturn?.at,
+                    settleIdleRound(round, schedule: schedule, at: credit.at, returnAt: delayedReturn?.at,
                                     observation: delayedReturn?.observation ?? restObservation)
                 }
             } else if schedule == nil {
@@ -1239,7 +1253,7 @@ public final class BreakCoordinator {
                                     owner: ordinaryRound)
         }
         if let schedule { advanceScheduledBreak(for: schedule) }
-        presentBreak(for: source, context: context, canPostpone: true, idleCredit: idleCredit)
+        presentBreak(for: source, context: context, canPostpone: true, idleCredit: credit.seconds)
     }
 
     private func idleCredit(for source: BreakSource, context: DetectionContext, at date: Date, early: Bool,
@@ -1839,7 +1853,7 @@ extension BreakCoordinator {
         if let (round, _) = roundAndSchedule, pendingBreakScheduleID != nil,
            !isDeferringBreak, !isStartingBreakEarly, earliest > round.dueAt {
             if returnAfterDue == nil, observation.quietSince <= round.dueAt {
-                returnAfterDue = (round.id, observation, latest)
+                returnAfterDue = (round.id, observation, earliest, latest)
             }
             return
         }
@@ -2022,10 +2036,10 @@ extension BreakCoordinator {
         if date > statistics.date { rolloverIfNeeded(now: date) }
         let event = BreakEvent(scheduledAt: date, duration: round.target, level: schedule.disciplineLevel,
                                scheduleId: schedule.id)
+        recordScheduleCompletion(schedule)
         let isCurrentDay = Calendar.current.isDate(date, inSameDayAs: statistics.date)
         if isCurrentDay {
             advanceScheduledBreak(for: schedule)
-            recordScheduleCompletion(schedule)
             countCompletedBreak(now: date)
         } else {
             onPriorDayCompletion?(round.id, date)
