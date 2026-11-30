@@ -197,7 +197,7 @@ public final class BreakCoordinator {
     private var idleReturnProposal: ConfirmedRestReturn?
     private var idleReturnTask: Task<Void, Never>?
     private var presence = DeskPresenceInference()
-    private var returnAfterDue: (roundID: UUID, observation: RestObservation, at: Date)?
+    private var returnAfterDue: (roundID: UUID, observation: RestObservation, earliest: Date, at: Date)?
     private var waitingForRestReturn: RestReturnWait?
     private var restTailTimer: Task<Void, Never>?
     private var inputMonitoringAvailable = false
@@ -1127,13 +1127,17 @@ public final class BreakCoordinator {
 
     func scheduledBreakDue(at date: Date, context: DetectionContext, processingAt now: Date = Date()) async {
         guard pendingBreakDate == date, let round = ordinaryRound else { return }
-        // A return just after the deadline can still reach us before we show the break screen.
-        if round.scheduleID == FlexibleWorkSettings.scheduleID, preferences.idleDetectionEnabled,
-           returnAfterDue == nil, let observation = restObservation,
-           let candidate = observation.candidate, candidate.at > date, candidate.at <= now,
-           eligibleQuietTime(since: observation.quietSince, until: date, round: round, schedule: flexibleSchedule)
-             >= max(round.target, Self.minimumIdleCredit) {
-            await waitForRestInput(at: candidate.at)
+        let lastVerdictAt = now + RestInputMonitor.maximumVerdictDelay
+        while round.scheduleID == FlexibleWorkSettings.scheduleID, preferences.idleDetectionEnabled,
+              ordinaryRound?.id == round.id, returnAfterDue == nil, let observation = restObservation,
+              let candidate = observation.candidate, candidate.at > date, candidate.expiresAt <= lastVerdictAt,
+              eligibleQuietTime(since: observation.quietSince, until: candidate.at, round: round,
+                                schedule: flexibleSchedule) >= max(round.target, Self.minimumIdleCredit) {
+            let remaining = candidate.expiresAt.timeIntervalSinceNow
+            guard remaining > 0 else { break }
+            try? await Task.sleep(for: .seconds(remaining))
+            guard !Task.isCancelled else { return }
+            onRestInputBoundary?()
         }
         if let task = idleReturnTask { await task.value }
         guard !Task.isCancelled, pendingBreakDate == date, ordinaryRound?.id == round.id,
@@ -1164,7 +1168,9 @@ public final class BreakCoordinator {
             scheduleNextBreak(now: now)
             return
         }
-        let idleCredit = idleCredit(for: source, context: context, at: effectiveAt, early: early,
+        let creditThrough = schedule?.id == FlexibleWorkSettings.scheduleID
+            ? delayedReturn?.earliest ?? effectiveAt : effectiveAt
+        let idleCredit = idleCredit(for: source, context: context, at: creditThrough, early: early,
                                     quietSince: delayedReturn?.observation.quietSince ?? restObservation?.quietSince)
         let duration = breakDuration(for: source)
         let fullCredit = idleCredit >= max(duration, Self.minimumIdleCredit)
@@ -1843,7 +1849,7 @@ extension BreakCoordinator {
         if let (round, _) = roundAndSchedule, pendingBreakScheduleID != nil,
            !isDeferringBreak, !isStartingBreakEarly, earliest > round.dueAt {
             if returnAfterDue == nil, observation.quietSince <= round.dueAt {
-                returnAfterDue = (round.id, observation, latest)
+                returnAfterDue = (round.id, observation, earliest, latest)
             }
             return
         }
@@ -2026,10 +2032,10 @@ extension BreakCoordinator {
         if date > statistics.date { rolloverIfNeeded(now: date) }
         let event = BreakEvent(scheduledAt: date, duration: round.target, level: schedule.disciplineLevel,
                                scheduleId: schedule.id)
+        recordScheduleCompletion(schedule)
         let isCurrentDay = Calendar.current.isDate(date, inSameDayAs: statistics.date)
         if isCurrentDay {
             advanceScheduledBreak(for: schedule)
-            recordScheduleCompletion(schedule)
             countCompletedBreak(now: date)
         } else {
             onPriorDayCompletion?(round.id, date)
