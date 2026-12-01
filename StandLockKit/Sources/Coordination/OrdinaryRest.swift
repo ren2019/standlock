@@ -1,7 +1,7 @@
 import Foundation
 import StandLockCore
 
-struct ScheduledRestRound {
+struct ScheduledRestRound: Sendable {
     let id = UUID()
     let scheduleID: UUID
     let dueAt: Date
@@ -29,15 +29,20 @@ struct ConfirmedRestReturn {
     let completedAt: Date
 }
 
-struct RestReturnCandidate {
+struct RestReturnCandidate: Sendable {
     let at: Date
     let expiresAt: Date
 }
 
-struct RestObservation {
+struct RestObservation: Sendable {
     var id = UUID()
     var quietSince: Date
     var candidate: RestReturnCandidate?
+}
+
+struct RestObservationBoundary: Sendable {
+    let at: Date
+    let observation: RestObservation?
 }
 
 struct DeferredRestRollover {
@@ -55,15 +60,17 @@ struct DeferredExplicitRestLog {
     var interruptedAt: Date?
 }
 
-struct RestPresentation {
+struct RestPresentation: Sendable {
     let id = UUID()
     let start: Date
     let shownAt: Date
     let scheduleID: UUID
+    var lockPrefix: ScreenLockRestPrefix?
 
     func interval(endingAt end: Date, evidence: RestInterval.Evidence, outcome: RestInterval.Outcome?,
-                  isReminderOnly: Bool) -> RestInterval {
-        RestInterval(id: id, scheduleID: scheduleID, start: start, end: end,
+                  isReminderOnly: Bool, startingAt: Date? = nil) -> RestInterval {
+        let start = startingAt ?? self.start
+        return RestInterval(id: id, scheduleID: scheduleID, start: start, end: end,
                      startEvidence: start < shownAt ? .inputEstimate : .fullscreen, endEvidence: evidence,
                      observedFrom: shownAt, observedUntil: end, outcome: outcome, isReminderOnly: isReminderOnly ? true : nil)
     }

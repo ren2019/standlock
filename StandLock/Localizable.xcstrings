@@ -7375,6 +7375,22 @@
         }
       }
     },
+    "Pomodoro boundary during screen lock" : {
+      "localizations" : {
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ekran kilitliyken Pomodoro oturum sınırı"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "锁屏期间的番茄钟会话边界"
+          }
+        }
+      }
+    },
     "Pomodoro break estimate" : {
       "localizations" : {
         "tr" : {
@@ -7903,6 +7919,22 @@
         }
       }
     },
+    "Screen locked" : {
+      "localizations" : {
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ekran kilitlendi"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "系统锁屏"
+          }
+        }
+      }
+    },
     "Screen Sharing" : {
       "localizations" : {
         "tr" : {
@@ -7951,6 +7983,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "屏幕数小时，休息零次"
+          }
+        }
+      }
+    },
+    "Screen unlocked" : {
+      "localizations" : {
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ekran kilidi açıldı"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "系统解锁"
           }
         }
       }

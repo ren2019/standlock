@@ -38,7 +38,9 @@ struct StatisticsTimelineEvidence {
             }
         }
 
-        let hasObservedBoundary = interval.startEvidence == .fullscreen || interval.endEvidence == .fullscreen
+        let hasObservedLock = (interval.startEvidence == .screenLocked || interval.startEvidence == .pomodoroBoundary)
+            && (interval.endEvidence == .screenUnlocked || interval.endEvidence == .pomodoroBoundary)
+        let hasObservedBoundary = hasObservedLock || interval.startEvidence == .fullscreen || interval.endEvidence == .fullscreen
         let hasInputBoundary = interval.startEvidence == .inputEstimate || interval.endEvidence == .inputEstimate
         let kind: StatisticsTimeline.Kind = hasObservedBoundary && !hasInputBoundary ? .observedRest : .inferredRest
         return [segment(kind, from: range.start, to: range.end)].compactMap { $0 }

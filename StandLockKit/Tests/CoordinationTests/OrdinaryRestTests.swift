@@ -152,7 +152,8 @@ struct OrdinaryRestTests {
         let round = try #require(coordinator.pendingBreakTarget)
         let interaction = pressed ? coordinator.beginRoundInteraction(target: round, at: returned) : nil
         coordinator.observeRestInput(.returned(at: returned))
-        coordinator.handleScreenLock(now: returned + 0.1)
+        let locked = returned + 0.1
+        coordinator.handleScreenLock(now: locked)
         coordinator.handleScreenLock(now: returned + 0.2)
         if let interaction { coordinator.finishRoundInteraction(interaction) }
         await coordinator.scheduledBreakDue(at: due, context: .clear, processingAt: returned + 0.25)
@@ -166,6 +167,14 @@ struct OrdinaryRestTests {
             #expect(log.records.first?.end == returned)
             #expect(log.records.first?.outcome == .completed)
         }
+
+        let unlocked = returned + 10
+        coordinator.handleScreenUnlock(now: unlocked)
+        #expect(coordinator.currentStatistics.breaksCompleted == (completed ? 1 : 0))
+        #expect(log.records.filter { $0.outcome == .completed }.count == (completed ? 1 : 0))
+        let lock = try #require(log.records.first { $0.startEvidence == .screenLocked })
+        #expect(lock.recordedRange == DateInterval(start: locked, end: unlocked))
+        #expect(lock.endEvidence == .screenUnlocked)
     }
 
     @Test
@@ -828,22 +837,26 @@ struct OrdinaryRestTests {
         let interrupted = shown + (completed ? 301 : 120)
         coordinator.handleScreenLock(now: interrupted)
         coordinator.handleSystemSleep(now: interrupted + 1)
-        coordinator.handleSystemWake(now: interrupted + 300)
-        coordinator.observeRestInput(.returned(at: interrupted + 302))
+        coordinator.handleSystemWake(now: interrupted + 120)
+        coordinator.observeRestInput(.returned(at: interrupted + 130))
         #expect(coordinator.localStatus().nextBreakAt == nil)
-        #expect(coordinator.currentStatistics.breaksCompleted == (completed ? 1 : 0))
-        #expect(coordinator.currentStatistics.breaksSkipped == (completed ? 0 : 1))
-        #expect(log.records.count == 1)
-        #expect(log.records.first?.end == interrupted)
-        #expect(log.records.first?.endEvidence == .interruption)
-        #expect(log.records.first?.recordedRange != nil)
+        #expect(coordinator.currentStatistics.totalBreaks == 0)
 
         scheduler.nextBreakAfter = { $0 + 2400 }
-        coordinator.handleScreenUnlock(now: interrupted + 310)
-        let returned = interrupted + 320
+        let unlocked = interrupted + 150
+        coordinator.handleScreenUnlock(now: unlocked)
+        #expect(coordinator.currentStatistics.breaksCompleted == (completed ? 1 : 0))
+        #expect(coordinator.currentStatistics.breaksSkipped == (completed ? 0 : 1))
+        let fullscreen = try #require(log.records.first { $0.observedFrom != nil })
+        #expect(fullscreen.end == interrupted)
+        #expect(fullscreen.endEvidence == .screenLocked)
+        #expect(fullscreen.recordedRange != nil)
+        let lock = try #require(log.records.first { $0.startEvidence == .screenLocked })
+        #expect(lock.recordedRange == DateInterval(start: interrupted, end: unlocked))
+        let returned = unlocked + 10
         coordinator.observeRestInput(.returned(at: returned))
-        #expect(coordinator.localStatus().nextBreakAt == (completed ? returned : interrupted + 310) + 2400)
-        #expect(log.records.count == 1)
+        #expect(coordinator.localStatus().nextBreakAt == (completed ? returned : unlocked) + 2400)
+        #expect(log.records.count == 2)
     }
 
     @Test

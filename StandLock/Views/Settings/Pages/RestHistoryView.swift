@@ -201,6 +201,9 @@ extension RestInterval.Evidence {
         switch self {
         case .inputEstimate: "Estimated from input"
         case .fullscreen: "Fullscreen observed"
+        case .screenLocked: "Screen locked"
+        case .screenUnlocked: "Screen unlocked"
+        case .pomodoroBoundary: "Pomodoro boundary during screen lock"
         case .explicitAction: "Confirmed by action"
         case .interruption: "Observation interrupted"
         case .unknown: "Boundary unknown"

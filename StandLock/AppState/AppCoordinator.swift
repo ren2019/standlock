@@ -83,17 +83,8 @@ final class AppCoordinator: ObservableObject {
 
     private var coordinator: BreakCoordinator?
     private let restInputMonitor = RestInputMonitor()
-    private var systemIsSleeping = false
-    private var screenIsLocked = false
-    /// Survives the coordinator-less interval between a teardown and the next build.
-    /// Disabling the last schedule leaves no coordinator to capture from, so without
-    /// this the counters were lost the moment the enabled set emptied.
-    private var carriedEnforcementState = EnforcementState()
-    /// The day the carry was taken on. `rolloverIfNeeded` clears the counters on the
-    /// coordinator, but there is no coordinator to run it while every schedule is off, so a
-    /// carry that outlives the day is dropped here -- otherwise re-enabling a schedule the
-    /// next morning restores yesterday's exhausted cap.
-    private var carriedEnforcementDay = Date()
+    private var screenLockObserver: ScreenLockObserver?
+    private var carriedEnforcement = (state: EnforcementState(), day: Date())
     /// One store shared by the Settings list and the coordinator, so it survives the coordinator
     /// rebuilds that follow a schedule edit.
     private let calendarDetector = CalendarDetector()
@@ -136,13 +127,13 @@ final class AppCoordinator: ObservableObject {
         refreshAvailableCalendars()
         syncPreferencesWithPermissions()
         startProgressTimer()
-        observeSystemSleep()
         // Quitting must not hand back a fresh interval, cap and tier on relaunch.
         NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.coordinator?.finishStatisticsCapture()
+                self?.restInputMonitor.stop()
                 self?.saveBreakTracking()
                 self?.savePomodoroSession()
                 self?.localStatusPublisher.stop()
@@ -177,10 +168,12 @@ final class AppCoordinator: ObservableObject {
         UserDefaults.standard.removeObject(forKey: Self.breakOnScreenKey)
         // Always built: a Pomodoro session runs with no schedule enabled.
         let startedAt = Date()
-        startCoordinator(restoring: carriedStateForToday(), now: startedAt)
+        startCoordinator(restoring: carriedStateForToday(at: startedAt), now: startedAt)
         restoreSavedPomodoroSession()
         restoreSavedPause()
         connectWorkHistory(at: startedAt)
+        restInputMonitor.start { [weak self] event in self?.coordinator?.observeRestInput(event) }
+        observeSystemInterruptions()
         updateLocalStatusPublisher()
         if launchGuard != nil {
             UserDefaults.standard.set(Date(), forKey: Self.lastUncleanExitKey)
@@ -249,11 +242,10 @@ final class AppCoordinator: ObservableObject {
         }
 
         let snapshot = load(Self.breakTrackingKey, as: BreakTrackingSnapshot.self)
-        carriedEnforcementState = snapshot?.enforcement ?? load("enforcementState", as: EnforcementState.self)
-            ?? EnforcementState()
         let now = Date()
-        carriedEnforcementDay = snapshot?.enforcementDay ?? (defaults.object(forKey: "enforcementStateDay") as? Date)
-            ?? now
+        let state = snapshot?.enforcement ?? load("enforcementState", as: EnforcementState.self) ?? EnforcementState()
+        let day = snapshot?.enforcementDay ?? (defaults.object(forKey: "enforcementStateDay") as? Date) ?? now
+        carriedEnforcement = (state, day)
         breakHistory = snapshot?.history ?? load("breakHistory", as: BreakHistory.self) ?? BreakHistory()
         let rawStatistics = snapshot?.statistics ?? load("statistics", as: BreakStatistics.self)
         syncScheduledWeekdays()
@@ -295,10 +287,10 @@ final class AppCoordinator: ObservableObject {
             .reduce(into: Set<Weekday>()) { $0.formUnion($1.days.activeDays) }
     }
 
-    func savePreferences() {
+    func savePreferences(at now: Date = Date()) {
         guard let data = try? JSONEncoder().encode(preferences) else { return }
         UserDefaults.standard.set(data, forKey: "preferences")
-        coordinator?.updatePreferences(enforceablePreferences)
+        coordinator?.updatePreferences(enforceablePreferences, now: now)
         syncScheduledWeekdays()
         // The look-ahead window and the calendar selection live in the detector, not in the
         // preferences the coordinator holds, so they have to be pushed separately or they only
@@ -416,6 +408,11 @@ final class AppCoordinator: ObservableObject {
         queueBreakTrackingSave()
     }
 
+    private func recordPriorDaySkip(roundID: UUID, on date: Date) {
+        guard breakHistory.recordPriorDaySkip(roundID: roundID, on: date) else { return }
+        queueBreakTrackingSave()
+    }
+
     func correctRestInterval(id: UUID, with correction: RestInterval.Correction?) {
         guard breakHistory.correctInterval(id: id, with: correction) else { return }
         saveBreakTracking()
@@ -427,10 +424,9 @@ final class AppCoordinator: ObservableObject {
 
     // MARK: - Coordinator Lifecycle
 
-    private func startCoordinator(restoring state: EnforcementState = EnforcementState(),
+    private func startCoordinator(restoring state: EnforcementState,
                                   pomodoro: (session: PomodoroSession, level: DisciplineLevel)? = nil,
-                                  now: Date = Date()) {
-        stopCoordinator(at: now)
+                                  now: Date) {
         let scheduler = ScheduleEvaluator()
         applyCalendarPreferences()
         let detector = CompositeDetector(calendar: calendarDetector)
@@ -462,6 +458,9 @@ final class AppCoordinator: ObservableObject {
         breakCoordinator.onPriorDayCompletion = { [weak self] id, date in
             self?.recordPriorDayCompletion(roundID: id, on: date)
         }
+        breakCoordinator.onPriorDaySkip = { [weak self] id, date in
+            self?.recordPriorDaySkip(roundID: id, on: date)
+        }
         breakCoordinator.onEnforcementStateChanged = { [weak self] in self?.queueBreakTrackingSave() }
 
         breakCoordinator.onBreakOnScreenChanged = { since in
@@ -477,9 +476,9 @@ final class AppCoordinator: ObservableObject {
                                restoring: state,
                                pomodoro: pomodoro,
                                launchGuard: launchGuard, now: now)
-        if systemIsSleeping { breakCoordinator.handleSystemSleep(now: now) }
-        if screenIsLocked { breakCoordinator.handleScreenLock(now: now) }
-        restInputMonitor.start { [weak breakCoordinator] in breakCoordinator?.observeRestInput($0) }
+        if let availability = restInputMonitor.availability(at: now) {
+            breakCoordinator.observeRestInput(availability)
+        }
 
         eventListenerTask = Task {
             for await event in breakCoordinator.events {
@@ -499,7 +498,6 @@ final class AppCoordinator: ObservableObject {
     }
 
     private func stopCoordinator(at now: Date) {
-        restInputMonitor.stop()
         coordinator?.onEnforcementStateChanged = nil
         eventListenerTask?.cancel()
         eventListenerTask = nil
@@ -531,10 +529,19 @@ final class AppCoordinator: ObservableObject {
         menuBarTimerText = nil
     }
 
-    private func carriedStateForToday() -> EnforcementState {
-        var state = carriedEnforcementState
-        if !Calendar.current.isDateInToday(carriedEnforcementDay) {
-            state = EnforcementState(waitingForRestReturn: state.waitingForRestReturn)
+    private func carriedStateForToday(at now: Date) -> EnforcementState {
+        var state = carriedEnforcement.state
+        if !Calendar.current.isDate(carriedEnforcement.day, inSameDayAs: now) {
+            state.dailyBreakCounts.removeAll()
+            state.escalationTiers.removeAll()
+            state.cycleIndices.removeAll()
+            state.pendingBreakDates.removeAll()
+            if coordinator?.hasPendingSystemInterruption != true {
+                state.repetitionIndices.removeAll()
+                state.postponedScheduleID = nil
+                state.postponedScheduleCount = 0
+                state.postponedScheduleSlot = nil
+            }
         }
         // The coordinator carries a disabled schedule's slot without knowing whether the
         // schedule still exists; a deleted one's slot stops here.
@@ -555,12 +562,11 @@ final class AppCoordinator: ObservableObject {
         breakTrackingSave?.cancel()
         breakTrackingSave = nil
         if let coordinator {
-            carriedEnforcementState = coordinator.captureEnforcementState()
-            carriedEnforcementDay = coordinator.currentStatistics.date
+            carriedEnforcement = (coordinator.captureEnforcementState(), coordinator.currentStatistics.date)
         }
         let snapshot = BreakTrackingSnapshot(history: breakHistory, statistics: todayStats,
-                                             enforcement: carriedEnforcementState,
-                                             enforcementDay: carriedEnforcementDay)
+                                             enforcement: carriedEnforcement.state,
+                                             enforcementDay: carriedEnforcement.day)
         guard let data = try? JSONEncoder().encode(snapshot) else { return }
         UserDefaults.standard.set(data, forKey: Self.breakTrackingKey)
     }
@@ -620,28 +626,31 @@ final class AppCoordinator: ObservableObject {
         coordinator?.restorePomodoro(session, level: enforceable(level))
     }
 
-    private func restartCoordinator() {
+    private func restartCoordinator(at now: Date = Date()) {
+        restInputMonitor.flushBoundary()
         // Captured before the teardown: every counter below lives on the coordinator instance,
         // so a rebuild would otherwise re-arm the daily cap from zero and restart the interval
         // cycle -- editing a schedule at noon quietly undid the morning's enforcement.
         saveBreakTracking()
-        let pauseDeadline = pausedUntil
+        let state = carriedStateForToday(at: now)
+        let interruptionCarriesPause = coordinator?.hasPendingSystemInterruption == true
+        let pauseDeadline = coordinator?.pausedUntil
         // A session keeps its own level across a rebuild (S87 picks it at start), gated again here.
         let session = coordinator?.pomodoroSession
         // Nil once the guarded break opened; read back in the same turn, as the state above.
         launchGuard = coordinator?.launchGuard
-        let now = Date()
         stopCoordinator(at: now)
-        if pauseDeadline != nil { pausePresentation = nil }
         // Starting a session ended any pause, so there is none to re-apply with one.
-        startCoordinator(restoring: carriedStateForToday(),
+        startCoordinator(restoring: state,
                          pomodoro: session.map { ($0, enforceable(pomodoroRequestedLevel ?? strictestEnabledLevel)) },
                          now: now)
         if session != nil {
             clearPausePresentation()
         } else if let pauseDeadline {
-            coordinator?.pause(until: pauseDeadline)
+            if !interruptionCarriesPause { coordinator?.pause(until: pauseDeadline, now: now) }
             pausePresentation = .paused(resumeAt: pauseDeadline)
+        } else if isPaused {
+            clearPausePresentation()
         }
         connectWorkHistory(at: now)
         clearNextBreakIfIdle()
@@ -773,18 +782,20 @@ final class AppCoordinator: ObservableObject {
     /// A schedule turned on or saved wins: the enabled ones whose hours it shares turn off,
     /// because two running together starve the longer interval (`turningOffOverlaps`).
     func addSchedule(_ schedule: Schedule) {
+        let now = Date()
         schedules.append(schedule)
         schedules = schedules.turningOffOverlaps(keeping: schedule.id)
         saveSchedules()
-        applyFixedScheduleChanges()
+        applyFixedScheduleChanges(at: now)
     }
 
     func updateSchedule(_ schedule: Schedule) {
         if let index = schedules.firstIndex(where: { $0.id == schedule.id }) {
+            let now = Date()
             schedules[index] = schedule
             schedules = schedules.turningOffOverlaps(keeping: schedule.id)
             saveSchedules()
-            applyFixedScheduleChanges()
+            applyFixedScheduleChanges(at: now)
         }
     }
 
@@ -801,30 +812,32 @@ final class AppCoordinator: ObservableObject {
     }
 
     func deleteSchedule(_ schedule: Schedule) {
+        let now = Date()
         schedules.removeAll { $0.id == schedule.id }
         saveSchedules()
-        applyFixedScheduleChanges()
+        applyFixedScheduleChanges(at: now)
     }
 
-    private func applyFixedScheduleChanges() {
+    private func applyFixedScheduleChanges(at now: Date) {
         if preferences.workScheduleMode == .flexible {
-            coordinator?.replaceFixedSchedules(enforceableSchedules())
+            coordinator?.replaceFixedSchedules(enforceableSchedules(), now: now)
         } else {
-            restartCoordinator()
+            restartCoordinator(at: now)
         }
     }
 
     /// Replaces both profiles without dismissing an already-started break during a mode change.
     func applyImport(preferences: AppPreferences, schedules: [Schedule]) {
+        let now = Date()
         let preserveRunningPlan = self.preferences.workScheduleMode != preferences.workScheduleMode
             || preferences.workScheduleMode == .flexible
         self.schedules = schedules.turningOffOverlaps()
-        if preserveRunningPlan { coordinator?.replaceFixedSchedules(enforceableSchedules()) }
+        if preserveRunningPlan { coordinator?.replaceFixedSchedules(enforceableSchedules(), now: now) }
         self.preferences = preferences
         saveSchedules()
-        savePreferences()
+        savePreferences(at: now)
         syncPreferencesWithPermissions()
-        if !preserveRunningPlan { restartCoordinator() }
+        if !preserveRunningPlan { restartCoordinator(at: now) }
     }
 
     // MARK: - Quick Actions
@@ -860,7 +873,8 @@ final class AppCoordinator: ObservableObject {
         if let coordinator {
             coordinator.resume()
         } else if !schedules.filter(\.isEnabled).isEmpty {
-            startCoordinator(restoring: carriedStateForToday())
+            let now = Date()
+            startCoordinator(restoring: carriedStateForToday(at: now), now: now)
         }
     }
 
@@ -868,21 +882,19 @@ final class AppCoordinator: ObservableObject {
         coordinator?.changeDisciplineLevel(level)
     }
 
-    // MARK: - System Sleep
-
-    private func observeSystemSleep() {
+    private func observeSystemInterruptions() {
         let center = NSWorkspace.shared.notificationCenter
         center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            let observedAt = Date()
             MainActor.assumeIsolated {
-                self?.systemIsSleeping = true
-                self?.coordinator?.handleSystemSleep()
+                self?.coordinator?.handleSystemSleep(now: observedAt)
                 self?.localStatusPublisher.refreshForPlanChange()
             }
         }
         center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            let observedAt = Date()
             MainActor.assumeIsolated {
-                self?.systemIsSleeping = false
-                self?.coordinator?.handleSystemWake()
+                self?.coordinator?.handleSystemWake(now: observedAt)
                 self?.localStatusPublisher.refreshForPlanChange()
             }
         }
@@ -892,20 +904,14 @@ final class AppCoordinator: ObservableObject {
             MainActor.assumeIsolated { self?.coordinator?.refreshWorkHistory() }
         }
 
-        let distributed = DistributedNotificationCenter.default()
-        distributed.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.screenIsLocked = true
-                self?.coordinator?.handleScreenLock()
-                self?.localStatusPublisher.refreshForPlanChange()
+        screenLockObserver = ScreenLockObserver { [weak self] isLocked, observedAt in
+            guard let self else { return }
+            if isLocked {
+                coordinator?.handleScreenLock(now: observedAt)
+            } else {
+                coordinator?.handleScreenUnlock(now: observedAt)
             }
-        }
-        distributed.addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.screenIsLocked = false
-                self?.coordinator?.handleScreenUnlock()
-                self?.localStatusPublisher.refreshForPlanChange()
-            }
+            localStatusPublisher.refreshForPlanChange()
         }
     }
 
