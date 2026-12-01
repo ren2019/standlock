@@ -95,6 +95,21 @@ public struct RestInterval: Codable, Equatable, Sendable, Identifiable {
         return true
     }
 
+    var isObservedScreenLock: Bool {
+        (startEvidence == .screenLocked || startEvidence == .pomodoroBoundary)
+            && (endEvidence == .screenUnlocked || endEvidence == .pomodoroBoundary)
+    }
+
+    mutating func replaceScreenLockEvidence(with interval: Self) -> Bool {
+        guard isObservedScreenLock, interval.isObservedScreenLock,
+              id == interval.id, start == interval.start else { return false }
+        var updated = interval
+        updated.correction = correction
+        guard updated != self else { return false }
+        self = updated
+        return true
+    }
+
     private var isObservedFullscreen: Bool {
         if let observedFrom, let observedUntil, observedFrom < observedUntil { return true }
         return startEvidence == .fullscreen || endEvidence == .fullscreen

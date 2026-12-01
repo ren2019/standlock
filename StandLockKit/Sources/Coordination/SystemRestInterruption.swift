@@ -6,7 +6,6 @@ struct SystemRestInterruption: Sendable {
     enum Cause: Hashable, Sendable { case sleep, screenLock }
 
     struct Lock: Sendable {
-        var id = UUID()
         let start: Date
         var end: Date?
     }
@@ -30,15 +29,23 @@ struct SystemRestInterruption: Sendable {
         }
     }
 
-    private struct Boundaries: Sendable {
-        var starts: [Date: UUID] = [:]
+    fileprivate struct Boundaries: Sendable {
+        var starts: Set<Date> = []
         var ends: Set<Date> = []
+
+        mutating func observe(started: Bool, at date: Date) {
+            if started {
+                starts.insert(date)
+            } else {
+                ends.insert(date)
+            }
+        }
 
         var intervals: [Lock] {
             var known: [Lock] = []
             var open: Lock?
-            for date in Set(starts.keys).union(ends).sorted() {
-                if open == nil, let id = starts[date] { open = Lock(id: id, start: date) }
+            for date in starts.union(ends).sorted() {
+                if open == nil, starts.contains(date) { open = Lock(start: date) }
                 if ends.contains(date), var interval = open {
                     interval.end = date
                     known.append(interval)
@@ -80,11 +87,7 @@ struct SystemRestInterruption: Sendable {
     }
 
     mutating func observe(_ cause: Cause, started: Bool, at date: Date) {
-        if started {
-            if boundaries[cause]?.starts[date] == nil { boundaries[cause, default: Boundaries()].starts[date] = UUID() }
-        } else {
-            boundaries[cause, default: Boundaries()].ends.insert(date)
-        }
+        boundaries[cause, default: Boundaries()].observe(started: started, at: date)
     }
 
     var locks: [Lock] { boundaries[.screenLock]?.intervals ?? [] }
@@ -112,15 +115,8 @@ struct SystemRestInterruption: Sendable {
     }
 
     func closedSnapshot(at date: Date) -> SystemRestState.Closed {
-        let locks = self.locks
-        let unmatchedUnlocks = (boundaries[.screenLock]?.ends ?? []).filter { at in
-            !locks.contains { lock in
-                guard let end = lock.end else { return false }
-                return lock.start <= at && at <= end
-            }
-        }
-        return .init(span: DateInterval(start: start, end: date), locks: locks,
-                     pendingUnlocks: unmatchedUnlocks, pomodoro: pomodoroPeriods)
+        .init(span: DateInterval(start: start, end: date), boundaries: boundaries,
+              pomodoro: pomodoroPeriods)
     }
 
     var directLockStart: Date? {
@@ -159,6 +155,7 @@ struct ScreenLockRestPrefix: Sendable {
     private(set) var continuousFrom: Date
     var returned: [Date: Date] = [:]
     var candidateByExpiry: [Date: Date]
+    var rejectedCandidates: Set<Date> = []
     var coverage: [Date: Bool] = [:]
 
     init(observation: RestObservation) {
@@ -168,7 +165,8 @@ struct ScreenLockRestPrefix: Sendable {
 
     mutating func rewind(to observation: RestObservation) {
         continuousFrom = observation.quietSince
-        if let candidate = observation.candidate, returned[candidate.at] == nil {
+        if let candidate = observation.candidate, returned[candidate.at] == nil,
+           !rejectedCandidates.contains(candidate.at) {
             candidateByExpiry[candidate.expiresAt] = min(candidateByExpiry[candidate.expiresAt] ?? candidate.at,
                                                         candidate.at)
         }
@@ -177,8 +175,11 @@ struct ScreenLockRestPrefix: Sendable {
     mutating func observe(_ event: RestInputEvent, through cutoff: Date) {
         switch event {
         case .candidate(let at, let expiresAt) where at <= cutoff:
-            if returned[at] == nil { candidateByExpiry[expiresAt] = min(candidateByExpiry[expiresAt] ?? at, at) }
+            if returned[at] == nil, !rejectedCandidates.contains(at) {
+                candidateByExpiry[expiresAt] = min(candidateByExpiry[expiresAt] ?? at, at)
+            }
         case .rejected(let at):
+            rejectedCandidates.insert(at)
             candidateByExpiry = candidateByExpiry.filter { $0.value != at }
         case .returned(let at):
             confirm(earliest: at, latest: at, through: cutoff)
@@ -194,7 +195,7 @@ struct ScreenLockRestPrefix: Sendable {
     }
 
     private mutating func confirm(earliest: Date, latest: Date, through cutoff: Date) {
-        guard earliest <= latest, latest >= continuousFrom, earliest <= cutoff else { return }
+        guard earliest <= latest, earliest <= cutoff else { return }
         returned[earliest] = max(returned[earliest] ?? latest, latest)
         candidateByExpiry = candidateByExpiry.filter { $0.value != earliest }
     }
@@ -225,25 +226,52 @@ struct ScreenLockRestPrefix: Sendable {
 struct SystemRestState: Sendable {
     struct Closed: Sendable {
         let span: DateInterval
-        var locks: [SystemRestInterruption.Lock]
-        var pendingLocks: Set<Date> = []
-        var pendingUnlocks: Set<Date>
-        let pomodoro: [DateInterval]
+        fileprivate let boundaries: [SystemRestInterruption.Cause: SystemRestInterruption.Boundaries]
+        fileprivate let pomodoro: [DateInterval]
+        private var lateScreenBoundaries: SystemRestInterruption.Boundaries?
+        private var recorded: [Date: RestInterval] = [:]
 
-        mutating func recordScreenBoundary(locked: Bool, at date: Date) -> [SystemRestInterruption.Lock] {
-            if locks.contains(where: { locked ? $0.start == date : $0.end == date }) { return [] }
-            if locked { pendingLocks.insert(date) } else { pendingUnlocks.insert(date) }
-            var added: [SystemRestInterruption.Lock] = []
-            for end in pendingUnlocks.sorted() {
-                let candidates = pendingLocks.filter { $0 < end }
-                guard candidates.count == 1, let start = candidates.first else { continue }
-                pendingLocks.remove(start)
-                pendingUnlocks.remove(end)
-                let lock = SystemRestInterruption.Lock(start: start, end: end)
-                locks.append(lock)
-                added.append(lock)
+        fileprivate init(
+            span: DateInterval, boundaries: [SystemRestInterruption.Cause: SystemRestInterruption.Boundaries],
+            pomodoro: [DateInterval]
+        ) {
+            self.span = span
+            self.boundaries = boundaries
+            self.pomodoro = pomodoro
+            lateScreenBoundaries = boundaries[.screenLock]
+        }
+
+        func hasStart(_ cause: SystemRestInterruption.Cause, at date: Date) -> Bool {
+            boundaries[cause]?.starts.contains(date) == true
+        }
+
+        mutating func recordScreenBoundary(started: Bool, at date: Date) -> [RestInterval] {
+            var observed = lateScreenBoundaries ?? SystemRestInterruption.Boundaries()
+            observed.observe(started: started, at: date)
+            lateScreenBoundaries = observed
+            return refreshScreenHistory()
+        }
+
+        mutating func refreshScreenHistory() -> [RestInterval] {
+            var observed: [Date: RestInterval] = [:]
+            for lock in lateScreenBoundaries?.intervals ?? [] {
+                guard let end = lock.end, lock.start < end else { continue }
+                for segment in DateInterval(start: lock.start, end: end).excluding(pomodoro) {
+                    let start = segment.start
+                    observed[start] = RestInterval(
+                        id: recorded[start]?.id ?? UUID(), start: start, end: segment.end,
+                        startEvidence: start == lock.start ? .screenLocked : .pomodoroBoundary,
+                        endEvidence: segment.end == end ? .screenUnlocked : .pomodoroBoundary
+                    )
+                }
             }
-            return added
+            var changes = observed.values.filter { recorded[$0.start] != $0 }
+            for previous in recorded.values where observed[previous.start] == nil && previous.start < previous.end {
+                changes.append(RestInterval(id: previous.id, start: previous.start, end: previous.start,
+                    startEvidence: previous.startEvidence, endEvidence: previous.endEvidence))
+            }
+            for change in changes { recorded[change.start] = change }
+            return changes
         }
     }
 

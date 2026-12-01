@@ -132,6 +132,29 @@ struct RestHistoryTests {
         #expect(history.aggregateStats(for: .today, referenceDate: start).recordedBreakTime == 420)
     }
 
+    @Test func revisingAPreviouslyRecordedLockPreservesManualCorrection() throws {
+        let start = Calendar.current.startOfDay(for: Date()) + 3600
+        let original = RestInterval(start: start, end: start + 300,
+                                    startEvidence: .screenLocked, endEvidence: .screenUnlocked)
+        let corrected = RestInterval.Correction.bounds(start: start + 10, end: start + 130)
+        var history = BreakHistory()
+        let inserted = history.recordInterval(original)
+        let appliedCorrection = history.correctInterval(id: original.id, with: corrected, now: start + 300)
+        #expect(inserted)
+        #expect(appliedCorrection)
+        let revised = RestInterval(id: original.id, start: start, end: start + 60,
+                                   startEvidence: .screenLocked, endEvidence: .screenUnlocked)
+
+        let updated = history.recordInterval(revised)
+        let replayed = history.recordInterval(revised)
+        #expect(updated)
+        #expect(!replayed)
+        let stored = try #require(history.restIntervals(for: .today, referenceDate: start).first)
+        #expect(stored.end == start + 60)
+        #expect(stored.correction == corrected)
+        #expect(history.aggregateStats(for: .today, referenceDate: start).recordedBreakTime == 120)
+    }
+
     @Test func interruptedIdleNeedsConfirmationButKnownFullscreenStillCounts() {
         let start = date("2026-06-01", hour: 10)
         let end = start.addingTimeInterval(400)

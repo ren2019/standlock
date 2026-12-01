@@ -606,12 +606,14 @@ public final class BreakCoordinator {
             interruption.pomodoroPeriods.append(DateInterval(start: start, end: clearAt))
         }
         interruption.pomodoroSince = nil
-        systemRest.closed.append(interruption.closedSnapshot(at: clearAt))
+        var closed = interruption.closedSnapshot(at: clearAt)
+        let lockHistory = closed.refreshScreenHistory()
+        systemRest.closed.append(closed)
         if let input = interruption.returnsWhileSuspended.filter({ $0.key >= clearAt }).min(by: { $0.key < $1.key }) {
             interruption.firstReturn = (input.key, input.value)
         }
         interruption.returnsWhileSuspended.removeAll()
-        for lock in interruption.locks { publishScreenLock(lock, excluding: interruption.pomodoroPeriods) }
+        for interval in lockHistory { onRestInterval?(interval) }
 
         beginInputCoverage(at: clearAt)
         beginRestObservation(at: clearAt)
@@ -624,24 +626,15 @@ public final class BreakCoordinator {
         }
     }
 
-    private func publishScreenLock(_ lock: SystemRestInterruption.Lock, excluding periods: [DateInterval]) {
-        guard let end = lock.end, lock.start < end else { return }
-        for interval in DateInterval(start: lock.start, end: end).excluding(periods) {
-            onRestInterval?(RestInterval(id: interval.start == lock.start ? lock.id : UUID(),
-                start: interval.start, end: interval.end,
-                startEvidence: interval.start == lock.start ? .screenLocked : .pomodoroBoundary,
-                endEvidence: interval.end == end ? .screenUnlocked : .pomodoroBoundary))
-        }
-    }
-
     private func handleClosedSystemBoundary(_ reason: SystemRestInterruption.Cause,
                                             started: Bool, at date: Date) -> Bool {
         guard let index = systemRest.closed.lastIndex(where: { $0.span.contains(date) }),
               systemRest.active.map({ date < $0.start }) ?? true else { return false }
-        if started, date == systemRest.closed[index].span.end { return false }
+        if started, date == systemRest.closed[index].span.end,
+           !systemRest.closed[index].hasStart(reason, at: date) { return false }
         if reason == .screenLock {
-            let locks = systemRest.closed[index].recordScreenBoundary(locked: started, at: date)
-            for lock in locks { publishScreenLock(lock, excluding: systemRest.closed[index].pomodoro) }
+            let updates = systemRest.closed[index].recordScreenBoundary(started: started, at: date)
+            for interval in updates { onRestInterval?(interval) }
         }
         return true
     }

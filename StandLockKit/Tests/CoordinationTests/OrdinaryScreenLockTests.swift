@@ -1011,6 +1011,52 @@ struct OrdinaryScreenLockTests {
         #expect(c.localStatus(now: unlocked + 30).postponeCount == 0)
     }
 
+    @Test(arguments: [false, true])
+    func lateDuplicateAndOutOfOrderBoundariesReconcileLockHistory(duplicateOnly: Bool) async throws {
+        let f = Fixture()
+        let c = f.coordinator
+        defer { c.stop() }
+        let shown = try await f.showBreak()
+        let slept = shown + 120
+        let woke = slept + 600
+        c.handleSystemSleep(now: slept)
+        c.handleSystemWake(now: woke)
+        c.handleScreenLock(now: slept + 10)
+        if duplicateOnly {
+            c.handleScreenLock(now: slept + 11)
+            c.handleScreenUnlock(now: slept + 70)
+            #expect(f.lockRanges.map(\.duration) == [60])
+            #expect(f.recordedRest(from: shown, through: woke) == 180)
+        } else {
+            c.handleScreenUnlock(now: slept + 320)
+            c.handleScreenUnlock(now: slept + 70)
+            c.handleScreenLock(now: slept + 200)
+            #expect(f.lockRanges.map(\.duration) == [60, 120])
+            #expect(f.recordedRest(from: shown, through: woke) == 300)
+        }
+        #expect(c.currentStatistics.breaksSkipped == 1)
+        #expect(c.localStatus(now: woke).nextBreakAt == woke + 2400)
+    }
+
+    @Test
+    func trustedInputAtAnEarlierReorderedLockCutsOffInferredRest() {
+        let f = Fixture()
+        let c = f.coordinator
+        defer { c.stop() }
+        let quiet = f.startPostponed()
+        let locked = quiet + 150
+        let unlocked = locked + 160
+        c.observeRestInput(.available(at: quiet))
+        c.observeRestInput(.returned(at: locked + 0.125))
+        c.handleSystemSleep(now: locked + 0.25)
+        c.observeRestInput(.returned(at: locked))
+        c.handleScreenLock(now: locked)
+        c.handleScreenUnlock(now: unlocked)
+        c.handleSystemWake(now: unlocked + 10)
+        #expect(f.history.aggregateStats(for: .today, referenceDate: unlocked).totalCompleted == 0)
+        #expect(f.recordedRest(from: quiet, through: unlocked) == 160)
+    }
+
     @MainActor
     private final class Fixture {
         let scheduler: SchedulingEngine

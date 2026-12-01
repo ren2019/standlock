@@ -196,7 +196,8 @@ public struct BreakHistory: Codable, Sendable {
     public mutating func recordInterval(_ interval: RestInterval) -> Bool {
         guard interval.start <= interval.end else { return false }
         if var existing = intervals[interval.id] {
-            guard existing.refineInferredStart(with: interval) else { return false }
+            guard existing.refineInferredStart(with: interval) ||
+                  existing.replaceScreenLockEvidence(with: interval) else { return false }
             intervals[interval.id] = existing
         } else {
             intervals[interval.id] = interval
@@ -251,6 +252,9 @@ public struct BreakHistory: Codable, Sendable {
     public func restIntervals(for period: StatsPeriod, referenceDate: Date = Date()) -> [RestInterval] {
         let window = periodWindow(for: period, referenceDate: referenceDate)
         return intervals.values.filter { interval in
+            guard interval.correction != nil || !interval.isObservedScreenLock || interval.start < interval.end else {
+                return false
+            }
             let bounds = interval.displayedBounds
             return bounds.start < window.end && (bounds.end > window.start || bounds.start == window.start)
         }.sorted { lhs, rhs in
