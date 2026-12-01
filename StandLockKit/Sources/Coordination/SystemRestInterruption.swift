@@ -185,9 +185,9 @@ struct ScreenLockRestPrefix: Sendable {
             confirm(earliest: at, latest: at, through: cutoff)
         case .estimatedReturn(let earliest, let latest):
             confirm(earliest: earliest, latest: latest, through: cutoff)
-        case .unavailable(let at) where at >= continuousFrom && at < cutoff:
+        case .unavailable(let at) where at < cutoff:
             coverage[at] = false
-        case .available(let at) where at >= continuousFrom && at < cutoff:
+        case .available(let at) where at < cutoff:
             coverage[at] = true
         default:
             break
@@ -201,7 +201,7 @@ struct ScreenLockRestPrefix: Sendable {
     }
 
     private func latestCoverage(through cutoff: Date) -> (key: Date, value: Bool)? {
-        coverage.filter { $0.key < cutoff }.max { $0.key < $1.key }
+        coverage.filter { continuousFrom <= $0.key && $0.key < cutoff }.max { $0.key < $1.key }
     }
 
     private func confirmedStart(through cutoff: Date) -> Date {
@@ -229,7 +229,7 @@ struct SystemRestState: Sendable {
         fileprivate let boundaries: [SystemRestInterruption.Cause: SystemRestInterruption.Boundaries]
         fileprivate let pomodoro: [DateInterval]
         private var lateScreenBoundaries: SystemRestInterruption.Boundaries?
-        private var recorded: [Date: RestInterval] = [:]
+        private var recorded: [UUID: RestInterval] = [:]
 
         fileprivate init(
             span: DateInterval, boundaries: [SystemRestInterruption.Cause: SystemRestInterruption.Boundaries],
@@ -253,24 +253,39 @@ struct SystemRestState: Sendable {
         }
 
         mutating func refreshScreenHistory() -> [RestInterval] {
-            var observed: [Date: RestInterval] = [:]
-            for lock in lateScreenBoundaries?.intervals ?? [] {
-                guard let end = lock.end, lock.start < end else { continue }
-                for segment in DateInterval(start: lock.start, end: end).excluding(pomodoro) {
-                    let start = segment.start
-                    observed[start] = RestInterval(
-                        id: recorded[start]?.id ?? UUID(), start: start, end: segment.end,
-                        startEvidence: start == lock.start ? .screenLocked : .pomodoroBoundary,
-                        endEvidence: segment.end == end ? .screenUnlocked : .pomodoroBoundary
-                    )
+            let segments = (lateScreenBoundaries?.intervals ?? []).flatMap { lock -> [RestInterval] in
+                guard let end = lock.end, lock.start < end else { return [] }
+                return DateInterval(start: lock.start, end: end).excluding(pomodoro).map { segment in
+                    RestInterval(start: segment.start, end: segment.end,
+                        startEvidence: segment.start == lock.start ? .screenLocked : .pomodoroBoundary,
+                        endEvidence: segment.end == end ? .screenUnlocked : .pomodoroBoundary)
                 }
             }
-            var changes = observed.values.filter { recorded[$0.start] != $0 }
-            for previous in recorded.values where observed[previous.start] == nil && previous.start < previous.end {
+            var unused = recorded
+            var matchedIDs: [Date: UUID] = [:]
+            for segment in segments {
+                if let match = unused.values.first(where: { $0.start == segment.start }) {
+                    matchedIDs[segment.start] = match.id
+                    unused.removeValue(forKey: match.id)
+                }
+            }
+            for segment in segments where matchedIDs[segment.start] == nil {
+                if let match = unused.values.first(where: { $0.start < $0.end && $0.end == segment.end }) {
+                    matchedIDs[segment.start] = match.id
+                    unused.removeValue(forKey: match.id)
+                }
+            }
+            var changes = segments.compactMap { segment -> RestInterval? in
+                let revised = RestInterval(id: matchedIDs[segment.start] ?? segment.id,
+                    start: segment.start, end: segment.end,
+                    startEvidence: segment.startEvidence, endEvidence: segment.endEvidence)
+                return recorded[revised.id] == revised ? nil : revised
+            }
+            for previous in unused.values where previous.start < previous.end {
                 changes.append(RestInterval(id: previous.id, start: previous.start, end: previous.start,
                     startEvidence: previous.startEvidence, endEvidence: previous.endEvidence))
             }
-            for change in changes { recorded[change.start] = change }
+            for change in changes { recorded[change.id] = change }
             return changes
         }
     }

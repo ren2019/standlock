@@ -102,7 +102,7 @@ public struct RestInterval: Codable, Equatable, Sendable, Identifiable {
 
     mutating func replaceScreenLockEvidence(with interval: Self) -> Bool {
         guard isObservedScreenLock, interval.isObservedScreenLock,
-              id == interval.id, start == interval.start else { return false }
+              id == interval.id, start == interval.start || end == interval.end else { return false }
         var updated = interval
         updated.correction = correction
         guard updated != self else { return false }

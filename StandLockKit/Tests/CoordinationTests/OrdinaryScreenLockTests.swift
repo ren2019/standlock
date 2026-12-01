@@ -1057,6 +1057,68 @@ struct OrdinaryScreenLockTests {
         #expect(f.recordedRest(from: quiet, through: unlocked) == 160)
     }
 
+    @Test(arguments: [false, true])
+    func observationGapAppliesWhenTheEarlierLockArrivesLater(restoredBeforeLock: Bool) {
+        let f = Fixture()
+        let c = f.coordinator
+        defer { c.stop() }
+        let quiet = f.startPostponed()
+        let locked = quiet + 150
+        let unlocked = locked + 160
+        c.observeRestInput(.available(at: quiet))
+        c.observeRestInput(.returned(at: locked + 0.125))
+        c.handleSystemSleep(now: locked + 0.25)
+        c.observeRestInput(.unavailable(at: locked - 0.125))
+        if restoredBeforeLock { c.observeRestInput(.available(at: locked - 0.0625)) }
+        c.handleScreenLock(now: locked)
+        c.handleScreenUnlock(now: unlocked)
+        c.handleSystemWake(now: unlocked + 10)
+        let recorded = f.recordedRest(from: quiet, through: unlocked)
+        #expect(recorded == (restoredBeforeLock ? 160.0625 : 160))
+        #expect(f.history.aggregateStats(for: .today, referenceDate: unlocked).totalCompleted == 0)
+    }
+
+    @Test
+    func aLateEarlierLockStartPreservesManualExclusion() throws {
+        let f = Fixture()
+        let c = f.coordinator
+        defer { c.stop() }
+        let slept = f.startPostponed(usesIdleCredit: false)
+        let woke = slept + 600
+        c.handleSystemSleep(now: slept)
+        c.handleScreenLock(now: slept + 11)
+        c.handleScreenUnlock(now: slept + 70)
+        c.handleSystemWake(now: woke)
+        let original = try #require(f.records.first { $0.startEvidence == .screenLocked })
+        let excluded = f.history.correctInterval(id: original.id, with: .excluded, now: woke)
+        #expect(excluded)
+        #expect(f.recordedRest(from: slept, through: woke) == 0)
+        c.handleScreenLock(now: slept + 10)
+        let details = f.history.restIntervals(for: .today, referenceDate: woke)
+            .filter { $0.startEvidence == .screenLocked }
+        #expect(details.map(\.id) == [original.id])
+        #expect(f.recordedRest(from: slept, through: woke) == 0)
+    }
+
+    @Test(arguments: [false, true])
+    func trustedInputBeforeSleepIsReplayedByOccurrenceAtLock(earliestFirst: Bool) {
+        let f = Fixture()
+        let c = f.coordinator
+        defer { c.stop() }
+        let quiet = f.startPostponed()
+        let locked = quiet + 150
+        let unlocked = locked + 160
+        c.observeRestInput(.available(at: quiet))
+        let deliveries = earliestFirst ? [locked, locked + 0.125] : [locked + 0.125, locked]
+        for at in deliveries { c.observeRestInput(.returned(at: at)) }
+        c.handleSystemSleep(now: locked + 0.25)
+        c.handleScreenLock(now: locked)
+        c.handleScreenUnlock(now: unlocked)
+        c.handleSystemWake(now: unlocked + 10)
+        #expect(f.recordedRest(from: quiet, through: unlocked) == 160)
+        #expect(f.history.aggregateStats(for: .today, referenceDate: unlocked).totalCompleted == 0)
+    }
+
     @MainActor
     private final class Fixture {
         let scheduler: SchedulingEngine

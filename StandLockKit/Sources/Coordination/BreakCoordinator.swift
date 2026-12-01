@@ -2182,16 +2182,21 @@ extension BreakCoordinator {
 
     private func replaceRestObservation(with observation: RestObservation?, at date: Date) {
         if let previous = restObservation {
-            recentRestBoundaries.append(.init(at: previous.quietSince, observation: previous))
+            rememberRestBoundary(at: previous.quietSince, observation: previous)
         }
         if observation == nil {
-            recentRestBoundaries.append(.init(at: date, observation: nil))
+            rememberRestBoundary(at: date, observation: nil)
         }
         let horizon = date - RestInputMonitor.maximumVerdictDelay
         if let anchor = recentRestBoundaries.lastIndex(where: { $0.at <= horizon }), anchor > 0 {
             recentRestBoundaries.removeFirst(anchor)
         }
         restObservation = observation
+    }
+
+    private func rememberRestBoundary(at date: Date, observation: RestObservation?) {
+        let index = recentRestBoundaries.firstIndex { $0.at > date } ?? recentRestBoundaries.endIndex
+        recentRestBoundaries.insert(.init(at: date, observation: observation), at: index)
     }
 
     private func restObservation(at date: Date) -> RestObservation? {
@@ -2247,8 +2252,13 @@ extension BreakCoordinator {
     }
 
     private func observeRestReturn(earliest: Date, latest: Date) {
-        guard let observation = restObservation, earliest >= observation.quietSince,
-              latest >= earliest, !isSuspended, pomodoro == nil else { return }
+        guard let observation = restObservation, latest >= earliest, !isSuspended, pomodoro == nil else { return }
+        if earliest < observation.quietSince {
+            if restObservation(at: earliest) != nil {
+                rememberRestBoundary(at: earliest, observation: RestObservation(quietSince: latest))
+            }
+            return
+        }
         if let pending = observation.candidate, pending.at > earliest { return }
         if waitingForRestReturn != nil {
             _ = acceptRestReturn(earliest: earliest, latest: latest)
