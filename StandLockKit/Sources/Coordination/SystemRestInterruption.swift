@@ -80,7 +80,7 @@ struct SystemRestInterruption: Sendable {
         if let (_, presentation) = round?.presentation {
             prefix = presentation?.lockPrefix
         } else {
-            prefix = observation.map(ScreenLockRestPrefix.init(observation:))
+            prefix = ScreenLockRestPrefix(observation: observation)
         }
         self.pomodoroSince = pomodoroSince
         observe(cause, started: true, at: date)
@@ -106,12 +106,7 @@ struct SystemRestInterruption: Sendable {
         guard round?.presentation == nil else { return }
         let prior = preInterruptionBoundaries.last(where: { $0.at <= start })?.observation
         interruptedObservation = prior
-        if let prior, var prefix {
-            prefix.rewind(to: prior)
-            self.prefix = prefix
-        } else {
-            prefix = prior.map(ScreenLockRestPrefix.init(observation:))
-        }
+        prefix?.rewind(to: prior)
     }
 
     func closedSnapshot(at date: Date) -> SystemRestState.Closed {
@@ -152,20 +147,20 @@ struct SystemRestInterruption: Sendable {
 
 struct ScreenLockRestPrefix: Sendable {
     let id = UUID()
-    private(set) var continuousFrom: Date
+    private var continuousFrom: Date?
     var returned: [Date: Date] = [:]
     var candidateByExpiry: [Date: Date]
     var rejectedCandidates: Set<Date> = []
     var coverage: [Date: Bool] = [:]
 
-    init(observation: RestObservation) {
-        continuousFrom = observation.quietSince
-        candidateByExpiry = observation.candidate.map { [$0.expiresAt: $0.at] } ?? [:]
+    init(observation: RestObservation?) {
+        continuousFrom = observation?.quietSince
+        candidateByExpiry = observation?.candidate.map { [$0.expiresAt: $0.at] } ?? [:]
     }
 
-    mutating func rewind(to observation: RestObservation) {
-        continuousFrom = observation.quietSince
-        if let candidate = observation.candidate, returned[candidate.at] == nil,
+    mutating func rewind(to observation: RestObservation?) {
+        continuousFrom = observation?.quietSince
+        if let candidate = observation?.candidate, returned[candidate.at] == nil,
            !rejectedCandidates.contains(candidate.at) {
             candidateByExpiry[candidate.expiresAt] = min(candidateByExpiry[candidate.expiresAt] ?? candidate.at,
                                                         candidate.at)
@@ -201,19 +196,21 @@ struct ScreenLockRestPrefix: Sendable {
     }
 
     private func latestCoverage(through cutoff: Date) -> (key: Date, value: Bool)? {
-        coverage.filter { continuousFrom <= $0.key && $0.key < cutoff }.max { $0.key < $1.key }
+        coverage.filter { (continuousFrom ?? .distantPast) <= $0.key && $0.key < cutoff }
+            .max { $0.key < $1.key }
     }
 
     private func confirmedStart(through cutoff: Date) -> Date {
         let lastCoverageChange = latestCoverage(through: cutoff)
         if lastCoverageChange?.value == false { return cutoff }
-        let boundary = max(continuousFrom, lastCoverageChange?.key ?? continuousFrom)
+        guard let boundary = lastCoverageChange?.key ?? continuousFrom else { return cutoff }
         let lastReturn = returned.filter { $0.key <= cutoff }.values.max() ?? boundary
         return min(cutoff, max(boundary, lastReturn))
     }
 
     func deadlines(through cutoff: Date) -> [Date] {
-        let start = latestCoverage(through: cutoff)?.value == false ? continuousFrom : confirmedStart(through: cutoff)
+        let start = latestCoverage(through: cutoff)?.value == false
+            ? continuousFrom ?? cutoff : confirmedStart(through: cutoff)
         return candidateByExpiry.filter { $0.value > start && $0.value <= cutoff }.map(\.key)
     }
 
@@ -229,7 +226,19 @@ struct SystemRestState: Sendable {
         fileprivate let boundaries: [SystemRestInterruption.Cause: SystemRestInterruption.Boundaries]
         fileprivate let pomodoro: [DateInterval]
         private var lateScreenBoundaries: SystemRestInterruption.Boundaries?
-        private var recorded: [UUID: RestInterval] = [:]
+        private struct RecordedLock: Sendable {
+            let firstStart: Date
+            let firstEnd: Date
+            var interval: RestInterval
+
+            init(_ interval: RestInterval) {
+                firstStart = interval.start
+                firstEnd = interval.end
+                self.interval = interval
+            }
+        }
+
+        private var recorded: [UUID: RecordedLock] = [:]
 
         fileprivate init(
             span: DateInterval, boundaries: [SystemRestInterruption.Cause: SystemRestInterruption.Boundaries],
@@ -263,29 +272,33 @@ struct SystemRestState: Sendable {
             }
             var unused = recorded
             var matchedIDs: [Date: UUID] = [:]
-            for segment in segments {
-                if let match = unused.values.first(where: { $0.start == segment.start }) {
-                    matchedIDs[segment.start] = match.id
-                    unused.removeValue(forKey: match.id)
-                }
-            }
-            for segment in segments where matchedIDs[segment.start] == nil {
-                if let match = unused.values.first(where: { $0.start < $0.end && $0.end == segment.end }) {
-                    matchedIDs[segment.start] = match.id
-                    unused.removeValue(forKey: match.id)
+            let boundaries: [(KeyPath<RecordedLock, Date>, KeyPath<RestInterval, Date>)] = [
+                (\.firstStart, \.start), (\.firstEnd, \.end), (\.interval.start, \.start), (\.interval.end, \.end)
+            ]
+            for (priorBoundary, observedBoundary) in boundaries {
+                for segment in segments where matchedIDs[segment.start] == nil {
+                    if let match = unused.values.first(where: {
+                        $0[keyPath: priorBoundary] == segment[keyPath: observedBoundary]
+                    }) {
+                        let id = match.interval.id
+                        matchedIDs[segment.start] = id
+                        unused.removeValue(forKey: id)
+                    }
                 }
             }
             var changes = segments.compactMap { segment -> RestInterval? in
                 let revised = RestInterval(id: matchedIDs[segment.start] ?? segment.id,
                     start: segment.start, end: segment.end,
                     startEvidence: segment.startEvidence, endEvidence: segment.endEvidence)
-                return recorded[revised.id] == revised ? nil : revised
+                return recorded[revised.id]?.interval == revised ? nil : revised
             }
-            for previous in unused.values where previous.start < previous.end {
+            for previous in unused.values.map(\.interval) where previous.start < previous.end {
                 changes.append(RestInterval(id: previous.id, start: previous.start, end: previous.start,
                     startEvidence: previous.startEvidence, endEvidence: previous.endEvidence))
             }
-            for change in changes { recorded[change.id] = change }
+            for change in changes {
+                recorded[change.id, default: RecordedLock(change)].interval = change
+            }
             return changes
         }
     }

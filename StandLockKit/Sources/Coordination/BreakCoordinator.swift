@@ -1701,7 +1701,7 @@ public final class BreakCoordinator {
             let start = observation.map { min(startedAt, max(earliest, $0.quietSince)) } ?? startedAt
             observation?.quietSince = start
             restPresentation = RestPresentation(start: start, shownAt: startedAt, scheduleID: schedule.id,
-                lockPrefix: start < startedAt ? observation.map(ScreenLockRestPrefix.init(observation:)) : nil)
+                lockPrefix: start < startedAt ? ScreenLockRestPrefix(observation: observation) : nil)
         }
         currentBreak = breakEvent
         currentSource = source

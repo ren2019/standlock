@@ -1119,6 +1119,91 @@ struct OrdinaryScreenLockTests {
         #expect(f.history.aggregateStats(for: .today, referenceDate: unlocked).totalCompleted == 0)
     }
 
+    @Test(arguments: [false, true], [false, true])
+    func aLateEarlierLockCannotTakeAnIndependentLocksCorrection(earlierUnlockFirst: Bool, useBounds: Bool) throws {
+        let f = Fixture()
+        let c = f.coordinator
+        defer { c.stop() }
+        let slept = f.startPostponed(usesIdleCredit: false)
+        let woke = slept + 600
+        c.handleSystemSleep(now: slept)
+        c.handleScreenLock(now: slept + 200)
+        c.handleScreenUnlock(now: slept + 320)
+        c.handleSystemWake(now: woke)
+        let corrected = try #require(f.records.first { $0.startEvidence == .screenLocked })
+        let correction: RestInterval.Correction = useBounds ? .bounds(start: slept + 215, end: slept + 300) : .excluded
+        let saved = f.history.correctInterval(id: corrected.id, with: correction, now: woke)
+        #expect(saved)
+        if earlierUnlockFirst {
+            c.handleScreenUnlock(now: slept + 70)
+            c.handleScreenLock(now: slept + 10)
+        } else {
+            c.handleScreenLock(now: slept + 10)
+            c.handleScreenUnlock(now: slept + 70)
+        }
+        c.handleScreenLock(now: slept + 200)
+        c.handleScreenUnlock(now: slept + 320)
+        c.handleScreenLock(now: slept + 10)
+        c.handleScreenUnlock(now: slept + 70)
+        let credit = f.recordedRest(from: slept, through: woke)
+        #expect(credit == (useBounds ? 145 : 60))
+        let original = try #require(f.history.restIntervals(for: .today, referenceDate: woke).first { $0.id == corrected.id })
+        let start = original.start.timeIntervalSince(slept)
+        let end = original.end.timeIntervalSince(slept)
+        #expect(start == 200 && end == 320)
+    }
+
+    @Test(arguments: [0, 1, 2, 3, 4, 5])
+    func reorderedCoverageAndSystemEventsRetainProvenQuietTime(order: Int) {
+        let f = Fixture()
+        let c = f.coordinator
+        defer { c.stop() }
+        let quiet = f.startPostponed()
+        let locked = quiet + 150
+        let unlocked = locked + 160
+        c.observeRestInput(.available(at: quiet))
+        let gap = { c.observeRestInput(.unavailable(at: locked - 0.25)) }
+        let repair = { c.observeRestInput(.available(at: locked - 0.0625)) }
+        let sleep = { c.handleSystemSleep(now: locked + 0.25) }
+        let lock = { c.handleScreenLock(now: locked) }
+        switch order {
+        case 0: gap(); repair(); sleep(); lock()
+        case 1: gap(); sleep(); repair(); lock()
+        case 2: gap(); sleep(); lock(); repair()
+        case 3: sleep(); gap(); repair(); lock()
+        case 4: lock(); gap(); repair(); sleep()
+        default: gap(); repair(); lock(); sleep()
+        }
+        c.handleScreenUnlock(now: unlocked)
+        c.handleSystemWake(now: unlocked + 10)
+        let credit = f.recordedRest(from: quiet, through: unlocked)
+        #expect(credit == 160.0625)
+        #expect(f.history.aggregateStats(for: .today, referenceDate: unlocked).totalCompleted == 0)
+    }
+
+    @Test(arguments: [false, true])
+    func trustedInputAtTheLockSurvivesAMonitoringGapDuringSleep(inputBeforeDelayedLock: Bool) {
+        let f = Fixture()
+        let c = f.coordinator
+        defer { c.stop() }
+        let quiet = f.startPostponed()
+        let locked = quiet + 150
+        let unlocked = locked + 160
+        c.observeRestInput(.available(at: quiet))
+        c.observeRestInput(.unavailable(at: locked + 0.125))
+        c.handleSystemSleep(now: locked + 0.25)
+        c.observeRestInput(.available(at: locked + 0.375))
+        if inputBeforeDelayedLock { c.observeRestInput(.returned(at: locked)) }
+        c.handleScreenLock(now: locked)
+        if !inputBeforeDelayedLock { c.observeRestInput(.returned(at: locked)) }
+        c.handleScreenUnlock(now: unlocked)
+        c.handleSystemWake(now: unlocked + 10)
+        let credit = f.recordedRest(from: quiet, through: unlocked)
+        let completed = f.history.aggregateStats(for: .today, referenceDate: unlocked).totalCompleted
+        #expect(credit == 160)
+        #expect(completed == 0)
+    }
+
     @MainActor
     private final class Fixture {
         let scheduler: SchedulingEngine
