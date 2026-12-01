@@ -760,6 +760,257 @@ struct OrdinaryScreenLockTests {
         #expect(fixture.recordedRest(from: locked, through: unlocked) == (endsDuringLock ? 220 : 200))
     }
 
+    @Test(arguments: [false, true])
+    func trustedReturnUsesOccurrenceTimeWhenUnlockNotificationIsDelayed(deliversReturnFirst: Bool) {
+        let fixture = Fixture()
+        let coordinator = fixture.coordinator
+        defer { coordinator.stop() }
+
+        let locked = fixture.startPostponed(usesIdleCredit: false)
+        let unlocked = locked + 300
+        let returned = unlocked + 0.125
+        coordinator.observeRestInput(.available(at: locked))
+        coordinator.handleScreenLock(now: locked)
+        if deliversReturnFirst { coordinator.observeRestInput(.returned(at: returned)) }
+        coordinator.handleScreenUnlock(now: unlocked)
+        if !deliversReturnFirst { coordinator.observeRestInput(.returned(at: returned)) }
+
+        #expect(fixture.history.aggregateStats(for: .today, referenceDate: unlocked).totalCompleted == 1)
+        #expect(coordinator.localStatus(now: returned).nextBreakAt == returned + 2400)
+    }
+
+    @Test
+    func aLateObservedLockBeforeSleepUsesTheQuietBoundaryAtThatLock() {
+        let fixture = Fixture()
+        let coordinator = fixture.coordinator
+        defer { coordinator.stop() }
+
+        let quiet = fixture.startPostponed()
+        let locked = quiet + 150
+        let unlocked = locked + 160
+        coordinator.observeRestInput(.available(at: quiet))
+        coordinator.observeRestInput(.returned(at: locked + 0.125))
+        coordinator.handleSystemSleep(now: locked + 0.25)
+        coordinator.handleScreenLock(now: locked)
+        coordinator.handleScreenUnlock(now: unlocked)
+        coordinator.handleSystemWake(now: unlocked + 10)
+
+        #expect(fixture.history.aggregateStats(for: .today, referenceDate: unlocked).totalCompleted == 1)
+        #expect(fixture.recordedRest(from: quiet, through: unlocked) == 310)
+    }
+
+    @Test
+    func interleavedLateLockPairsOnlySupplementHistory() async throws {
+        let fixture = Fixture()
+        let c = fixture.coordinator
+        defer { c.stop() }
+        let shown = try await fixture.showBreak()
+        let slept = shown + 120
+        let woke = slept + 600
+        c.handleSystemSleep(now: slept)
+        c.handleSystemWake(now: woke)
+        let firstLock = slept + 10
+        let firstUnlock = slept + 70
+        let secondLock = slept + 200
+        let secondUnlock = slept + 320
+        c.handleScreenLock(now: firstLock)
+        c.handleScreenLock(now: secondLock)
+        c.handleScreenUnlock(now: firstUnlock)
+        c.handleScreenUnlock(now: secondUnlock)
+        let expected = [DateInterval(start: firstLock, end: firstUnlock), DateInterval(start: secondLock, end: secondUnlock)]
+        #expect(fixture.lockRanges == expected)
+        #expect(fixture.recordedRest(from: shown, through: woke) == 300)
+        #expect(c.currentStatistics.breaksSkipped == 1)
+        #expect(c.localStatus(now: woke).nextBreakAt == woke + 2400)
+    }
+
+    @Test
+    func staleSleepReplayCannotStopTheResumedSchedule() async throws {
+        let fixture = Fixture()
+        let c = fixture.coordinator
+        defer { c.stop() }
+        let shown = try await fixture.showBreak()
+        let slept = shown + 120
+        let woke = slept + 40
+        let unlocked = woke + 20
+        c.handleSystemSleep(now: slept)
+        c.handleScreenLock(now: slept + 10)
+        c.handleSystemWake(now: woke)
+        c.handleScreenUnlock(now: unlocked)
+        #expect(c.localStatus(now: unlocked).nextBreakAt == unlocked + 2400)
+        c.handleSystemSleep(now: slept)
+        #expect(c.localStatus(now: unlocked + 1).nextBreakAt == unlocked + 2400)
+        #expect(c.currentStatistics.breaksSkipped == 1)
+    }
+
+    @Test
+    func lateLockCanPairWithAnUnlockSeenBeforeClosure() async throws {
+        let fixture = Fixture()
+        let c = fixture.coordinator
+        defer { c.stop() }
+        let shown = try await fixture.showBreak()
+        let slept = shown + 120
+        let woke = slept + 500
+        let locked = slept + 60
+        let unlocked = slept + 240
+        c.handleSystemSleep(now: slept)
+        c.handleScreenUnlock(now: unlocked)
+        c.handleSystemWake(now: woke)
+        c.handleScreenLock(now: locked)
+        #expect(fixture.recordedRest(from: shown, through: woke) == 300)
+        #expect(fixture.lockRanges == [DateInterval(start: locked, end: unlocked)])
+        #expect(c.currentStatistics.breaksSkipped == 1)
+        #expect(c.localStatus(now: woke).nextBreakAt == woke + 2400)
+    }
+
+    @Test(arguments: [false, true])
+    func anAcceptedSkipWinsWhileUnlockAwaitsItsVerdict(candidateConfirmed: Bool) async throws {
+        let fixture = Fixture()
+        let c = fixture.coordinator
+        defer { c.stop() }
+        let unlocked = Date()
+        let lock = unlocked - 0.1875
+        let postponed = lock - 299.875
+        let uncertain = lock - 0.125
+        fixture.startPostponed(at: postponed)
+        c.observeRestInput(.available(at: postponed))
+        c.observeRestInput(.candidate(at: uncertain, expiresAt: unlocked + 0.35))
+        c.handleScreenLock(now: lock)
+        c.handleScreenUnlock(now: unlocked)
+        let target = try #require(c.pendingBreakTarget)
+        c.skipNextBreak(target: target, now: unlocked + 0.03)
+        #expect(c.currentStatistics.breaksSkipped == 1)
+        c.observeRestInput(candidateConfirmed ? .returned(at: uncertain) : .rejected(at: uncertain))
+        try #require(await waitUntil { !c.hasPendingSystemInterruption })
+        #expect(c.currentStatistics.breaksCompleted == 0)
+        #expect(c.currentStatistics.breaksSkipped == 1)
+        #expect(c.localStatus(now: unlocked + 1).planState != .postponed)
+    }
+
+    @Test
+    func modeSwitchBeforeLockCannotCreditInvalidatedFullscreen() async throws {
+        let f = Fixture()
+        let c = f.coordinator
+        defer { c.stop() }
+        let shown = try await f.showBreak()
+        c.updatePreferences(AppPreferences(workScheduleMode: .flexible), now: shown + 60)
+        c.handleScreenLock(now: shown + 90)
+        c.handleScreenUnlock(now: shown + 390)
+        #expect(c.currentStatistics.breaksCompleted == 0)
+        #expect(c.currentStatistics.breaksSkipped == 0)
+        #expect(c.isWaitingForWork)
+    }
+
+    @Test(arguments: [false, true])
+    func firstReturnBetweenInterruptionsClearsTheOriginalWait(delayed: Bool) throws {
+        let f = Fixture()
+        let c = f.coordinator
+        defer { c.stop() }
+        let firstUnlock = Date()
+        let firstLock = firstUnlock - 0.05
+        let postponed = firstLock - 305
+        f.startPostponed(at: postponed)
+        c.observeRestInput(.available(at: postponed))
+        if delayed { c.onRestInputBoundary = {} }
+        c.handleScreenLock(now: firstLock)
+        c.handleScreenUnlock(now: firstUnlock)
+        c.observeRestInput(.returned(at: firstUnlock + 0.01))
+        c.handleScreenLock(now: firstUnlock + 0.1)
+        let finalUnlock = firstUnlock + 601
+        c.handleScreenUnlock(now: finalUnlock)
+        #expect(c.currentStatistics.breaksCompleted == 1)
+        #expect(c.currentStatistics.breaksSkipped == 0)
+        #expect(c.localStatus(now: finalUnlock).nextBreakAt == finalUnlock + 2400)
+    }
+
+    @Test
+    func postponingAfterTheDisplayWindowCannotBorrowTheNextWindow() async throws {
+        let f = Fixture(scheduler: ScheduleEvaluator())
+        let c = f.coordinator
+        defer { c.stop() }
+        let calendar = Calendar.current
+        let minute = try #require(calendar.dateInterval(of: .minute, for: Date())?.start)
+        func window(from: TimeInterval, to: TimeInterval) -> TimeWindow {
+            let a = calendar.dateComponents([.hour, .minute], from: minute + from)
+            let b = calendar.dateComponents([.hour, .minute], from: minute + to)
+            return TimeWindow(startHour: a.hour!, startMinute: a.minute!,
+                              endHour: b.hour!, endMinute: b.minute!)
+        }
+        var schedule = makeSchedule(breakInterval: 1, breakDuration: 300)
+        schedule.windows = [window(from: -300, to: 120), window(from: 180, to: 1200)]
+        let shown = try await f.showBreak(schedule: schedule)
+        try #require(shown < minute + 120)
+        c.postponeActiveBreak(now: minute + 130)
+        c.handleScreenLock(now: minute + 200)
+        c.handleScreenUnlock(now: minute + 500)
+        #expect(c.currentStatistics.breaksCompleted == 0)
+        #expect(c.currentStatistics.breaksSkipped == 0)
+        #expect(c.localStatus(now: minute + 500).postponeCount == 0)
+    }
+
+    @Test
+    func pomodoroEndsThePauseForSubsequentOrdinaryRest() async throws {
+        let f = Fixture()
+        let c = f.coordinator
+        defer { c.stop() }
+        let now = Date()
+        let schedule = makeSchedule(breakInterval: 2400, breakDuration: 300)
+        c.start(with: [schedule], preferences: AppPreferences(waitForBreakReturn: true), now: now - 120)
+        c.pause(until: now + 7200, now: now - 90)
+        c.startPomodoro(.standard, level: .gentle, now: now - 60)
+        #expect(c.pausedUntil == nil)
+        c.stopPomodoro(now: now - 30)
+        let due = try #require(c.localStatus(now: now).nextBreakAt)
+        await c.scheduledBreakDue(at: due, context: .clear, processingAt: now)
+        let shown = try #require(f.locker.lastShownAt)
+        c.postponeActiveBreak(now: shown)
+        #expect(c.localStatus(now: shown).planState == .postponed)
+        c.handleScreenLock(now: shown + 1)
+        c.handleScreenUnlock(now: shown + 301)
+        #expect(f.lockRanges.count == 1)
+        #expect(c.currentStatistics.breaksCompleted == 1)
+        #expect(c.localStatus(now: shown + 301).postponeCount == 0)
+    }
+
+    @Test
+    func startingPomodoroDuringLockRetiresOlderPostpone() throws {
+        let f = Fixture()
+        let c = f.coordinator
+        defer { c.stop() }
+        let t = f.startPostponed(usesIdleCredit: false)
+        c.handleScreenLock(now: t + 1)
+        c.startPomodoro(.standard, level: .gentle, now: t + 3)
+        c.handleScreenUnlock(now: t + 5)
+        c.stopPomodoro(now: t + 7)
+        #expect(c.currentStatistics.totalBreaks == 0)
+        #expect(c.localStatus(now: t + 7).planState == .work)
+        #expect(c.localStatus(now: t + 7).postponeCount == 0)
+    }
+
+    @Test
+    func startingPomodoroDuringVerdictRetiresOlderPostpone() async throws {
+        let f = Fixture()
+        let c = f.coordinator
+        defer { c.stop() }
+        let unlocked = Date()
+        let locked = unlocked - 0.0625
+        let postponed = locked - 90
+        f.startPostponed(at: postponed)
+        c.observeRestInput(.available(at: postponed))
+        let input = locked - 0.125
+        c.observeRestInput(.candidate(at: input, expiresAt: input + RestInputRecognition.confirmationWindow))
+        c.handleScreenLock(now: locked)
+        c.handleScreenUnlock(now: unlocked)
+        #expect(c.hasPendingSystemInterruption)
+        c.startPomodoro(.standard, level: .gentle, now: unlocked + 0.05)
+        c.observeRestInput(.rejected(at: input))
+        try #require(await waitUntil { !c.hasPendingSystemInterruption })
+        #expect(c.pomodoroSession != nil)
+        c.stopPomodoro(now: unlocked + 30)
+        #expect(c.localStatus(now: unlocked + 30).planState == .work)
+        #expect(c.localStatus(now: unlocked + 30).postponeCount == 0)
+    }
+
     @MainActor
     private final class Fixture {
         let scheduler: SchedulingEngine

@@ -55,7 +55,9 @@ struct SystemRestInterruption: Sendable {
     var closedAt: Date?
     var round: Round?
     var prefix: ScreenLockRestPrefix?
-    let interruptedObservation: RestObservation?
+    private(set) var interruptedObservation: RestObservation?
+    let preInterruptionBoundaries: [RestObservationBoundary]
+    var returnsWhileSuspended: [Date: Date] = [:]
     let observationOwner: ScheduledRestRound?
     var pomodoroPeriods: [DateInterval] = []
     var pomodoroSince: Date?
@@ -63,10 +65,11 @@ struct SystemRestInterruption: Sendable {
     var waitsForDelivery = false
 
     init(cause: Cause, at date: Date, round: Round?, observation: RestObservation?,
-         observationOwner: ScheduledRestRound?, pomodoroSince: Date?) {
+         observationOwner: ScheduledRestRound?, recentBoundaries: [RestObservationBoundary], pomodoroSince: Date?) {
         self.round = round
         interruptedObservation = observation
         self.observationOwner = observationOwner
+        preInterruptionBoundaries = recentBoundaries
         if let (_, presentation) = round?.presentation {
             prefix = presentation?.lockPrefix
         } else {
@@ -94,6 +97,30 @@ struct SystemRestInterruption: Sendable {
         guard spans.allSatisfy({ $0.end != nil }) else { return false }
         closedAt = spans.compactMap(\.end).max()
         return closedAt != nil
+    }
+
+    mutating func updatePreInterruptionObservation() {
+        guard round?.presentation == nil else { return }
+        let prior = preInterruptionBoundaries.last(where: { $0.at <= start })?.observation
+        interruptedObservation = prior
+        if let prior, var prefix {
+            prefix.rewind(to: prior)
+            self.prefix = prefix
+        } else {
+            prefix = prior.map(ScreenLockRestPrefix.init(observation:))
+        }
+    }
+
+    func closedSnapshot(at date: Date) -> SystemRestState.Closed {
+        let locks = self.locks
+        let unmatchedUnlocks = (boundaries[.screenLock]?.ends ?? []).filter { at in
+            !locks.contains { lock in
+                guard let end = lock.end else { return false }
+                return lock.start <= at && at <= end
+            }
+        }
+        return .init(span: DateInterval(start: start, end: date), locks: locks,
+                     pendingUnlocks: unmatchedUnlocks, pomodoro: pomodoroPeriods)
     }
 
     var directLockStart: Date? {
@@ -129,7 +156,7 @@ struct SystemRestInterruption: Sendable {
 
 struct ScreenLockRestPrefix: Sendable {
     let id = UUID()
-    let continuousFrom: Date
+    private(set) var continuousFrom: Date
     var returned: [Date: Date] = [:]
     var candidateByExpiry: [Date: Date]
     var coverage: [Date: Bool] = [:]
@@ -137,6 +164,14 @@ struct ScreenLockRestPrefix: Sendable {
     init(observation: RestObservation) {
         continuousFrom = observation.quietSince
         candidateByExpiry = observation.candidate.map { [$0.expiresAt: $0.at] } ?? [:]
+    }
+
+    mutating func rewind(to observation: RestObservation) {
+        continuousFrom = observation.quietSince
+        if let candidate = observation.candidate, returned[candidate.at] == nil {
+            candidateByExpiry[candidate.expiresAt] = min(candidateByExpiry[candidate.expiresAt] ?? candidate.at,
+                                                        candidate.at)
+        }
     }
 
     mutating func observe(_ event: RestInputEvent, through cutoff: Date) {
@@ -191,9 +226,25 @@ struct SystemRestState: Sendable {
     struct Closed: Sendable {
         let span: DateInterval
         var locks: [SystemRestInterruption.Lock]
-        var lateLock: Date?
-        var earlyUnlock: Date?
-        var pomodoro: [DateInterval]
+        var pendingLocks: Set<Date> = []
+        var pendingUnlocks: Set<Date>
+        let pomodoro: [DateInterval]
+
+        mutating func recordScreenBoundary(locked: Bool, at date: Date) -> [SystemRestInterruption.Lock] {
+            if locks.contains(where: { locked ? $0.start == date : $0.end == date }) { return [] }
+            if locked { pendingLocks.insert(date) } else { pendingUnlocks.insert(date) }
+            var added: [SystemRestInterruption.Lock] = []
+            for end in pendingUnlocks.sorted() {
+                let candidates = pendingLocks.filter { $0 < end }
+                guard candidates.count == 1, let start = candidates.first else { continue }
+                pendingLocks.remove(start)
+                pendingUnlocks.remove(end)
+                let lock = SystemRestInterruption.Lock(start: start, end: end)
+                locks.append(lock)
+                added.append(lock)
+            }
+            return added
+        }
     }
 
     var active: SystemRestInterruption?
@@ -202,6 +253,18 @@ struct SystemRestState: Sendable {
     var publishedPrefixes: [RestInterval] = []
     var pauses: [DateInterval] = []
     var pausedUntil: Date?
+    var explicitResumeAt: Date?
+
+    mutating func invalidateRounds(except enabled: Set<UUID>, at date: Date) {
+        if let round = active?.round, !enabled.contains(round.schedule.id) {
+            active?.round?.invalidatedAt = round.invalidatedAt ?? date
+        }
+        for index in settling.indices {
+            if let round = settling[index].round, !enabled.contains(round.schedule.id) {
+                settling[index].round?.invalidatedAt = round.invalidatedAt ?? date
+            }
+        }
+    }
 
     mutating func discardLaterCopies(of roundID: UUID) {
         if active?.round?.round.id == roundID { active?.round = nil }
