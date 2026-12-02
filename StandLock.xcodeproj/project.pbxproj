@@ -68,6 +68,7 @@
 		525A004E07BB31DB91651F08 /* InfoPlist.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = CD5052FB7ADFF1C72A819672 /* InfoPlist.xcstrings */; };
 		525B69F011F29FD72647967A /* SettingsToggleRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9AA3E0D667AF2DB2D988625 /* SettingsToggleRow.swift */; };
 		582B4596E90BF1EAA3CFE508 /* OnboardingHeading.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1D4A4E40ECE0D5BFB913BD9 /* OnboardingHeading.swift */; };
+		5F3E34D1DAB714CDE13E78C6 /* ScreenLockObserver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95596AD8F2ED9E507E1F8296 /* ScreenLockObserver.swift */; };
 		65CC3446258ABC6A74FBA7FA /* StatisticsCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4349C15CFA93DD6B9A75201A /* StatisticsCard.swift */; };
 		69A429EE405DE1B8A2E568BC /* NextBreakStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = 946A989D9EC41AFA82920166 /* NextBreakStatus.swift */; };
 		6F9C00664AAD42633900A642 /* Exercises.json in Resources */ = {isa = PBXBuildFile; fileRef = 2063FDE70AFCC135664A8FD4 /* Exercises.json */; };
@@ -237,6 +238,7 @@
 		946A989D9EC41AFA82920166 /* NextBreakStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NextBreakStatus.swift; sourceTree = "<group>"; };
 		94B7BAAC1837524EF3DD6B90 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		94E7C67E8CB217DF1CA17188 /* OnboardingMenuBarStep.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingMenuBarStep.swift; sourceTree = "<group>"; };
+		95596AD8F2ED9E507E1F8296 /* ScreenLockObserver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenLockObserver.swift; sourceTree = "<group>"; };
 		965A365DE45518756693885F /* CampfireScene.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CampfireScene.swift; sourceTree = "<group>"; };
 		9685AC67A3B1CA0D154BC6DB /* DisciplineLevelPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisciplineLevelPicker.swift; sourceTree = "<group>"; };
 		984063D2CCFC0ED790AFA378 /* ResetConfirmationSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ResetConfirmationSheet.swift; sourceTree = "<group>"; };
@@ -412,6 +414,7 @@
 				4462E8D161113596647BD19E /* OverlayWindowController.swift */,
 				C74EB53DDDC340414AD64BE2 /* PanelClock.swift */,
 				FE0E2C708B760F809144B756 /* PermissionChecker.swift */,
+				95596AD8F2ED9E507E1F8296 /* ScreenLockObserver.swift */,
 				29B46D4E8DC400FCF4E57374 /* SettingsNavigation.swift */,
 				8180C020203FB970C798C84E /* ThemeStore.swift */,
 				743D6D8C9FC044699F0E7614 /* UncleanExitNotice.swift */,
@@ -788,6 +791,7 @@
 				4B80C2E0DB86C0724C97A49F /* ScheduleFormView.swift in Sources */,
 				C144671C95E22BC38AD14FE8 /* ScheduleSidebarRow.swift in Sources */,
 				22B7DFF9D9E85875A7E90081 /* ScheduleStatusView.swift in Sources */,
+				5F3E34D1DAB714CDE13E78C6 /* ScreenLockObserver.swift in Sources */,
 				86A8326B93233891CC64711F /* SettingsDescription.swift in Sources */,
 				C5895F53358BDFD586A4A800 /* SettingsDetail.swift in Sources */,
 				01B03390721E2FBEB65EB652 /* SettingsFileSection.swift in Sources */,

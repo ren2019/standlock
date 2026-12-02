@@ -1186,11 +1186,14 @@ struct BreakCoordinatorTests {
         try? await Task.sleep(for: .milliseconds(300))
         #expect(locker.isShowing)
 
-        coordinator.handleSystemSleep()
-        try? await Task.sleep(for: .milliseconds(100))
-
+        let slept = Date()
+        coordinator.handleSystemSleep(now: slept)
         #expect(locker.dismissOverlayCalled)
         #expect(!locker.isShowing)
+        #expect(coordinator.currentStatistics.totalBreaks == 0)
+
+        coordinator.handleSystemWake(now: slept + 10)
+        #expect(await waitUntil { skippedEvents.count == 1 })
         #expect(skippedEvents.count == 1)
         #expect(lastStats?.breaksSkipped == 1)
         #expect(lastStats?.currentStreak == 0)
@@ -1252,7 +1255,7 @@ struct BreakCoordinatorTests {
     }
 
     @Test @MainActor
-    func screenLockDismissesOverlayAndSkips() async {
+    func screenLockDismissesOverlayAndShortLockSkipsAtUnlock() async {
         let scheduler = MockScheduler()
         scheduler.nextBreakTimeToReturn = Date().addingTimeInterval(0.05)
         let detector = MockDetector()
@@ -1274,11 +1277,14 @@ struct BreakCoordinatorTests {
         try? await Task.sleep(for: .milliseconds(300))
         #expect(locker.isShowing)
 
-        coordinator.handleScreenLock()
-        try? await Task.sleep(for: .milliseconds(100))
-
+        let locked = Date()
+        coordinator.handleScreenLock(now: locked)
         #expect(locker.dismissOverlayCalled)
         #expect(!locker.isShowing)
+        #expect(coordinator.currentStatistics.totalBreaks == 0)
+
+        coordinator.handleScreenUnlock(now: locked + 1)
+        #expect(await waitUntil { skippedEvents.count == 1 })
         #expect(skippedEvents.count == 1)
         #expect(lastStats?.breaksSkipped == 1)
         #expect(lastStats?.currentStreak == 0)
@@ -1406,6 +1412,12 @@ struct BreakCoordinatorTests {
         }
         suspend(deadline)
         suspend(deadline.addingTimeInterval(1))
+        #expect(coordinator.currentStatistics.totalBreaks == 0)
+        #expect(!locker.isShowing)
+        switch suspension {
+        case .sleep: coordinator.handleSystemWake(now: deadline + 2)
+        case .lock: coordinator.handleScreenUnlock(now: deadline + 2)
+        }
 
         let expectedCompletions = 1
         let expectedSkips = 0

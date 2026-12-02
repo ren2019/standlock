@@ -4,6 +4,9 @@ public struct RestInterval: Codable, Equatable, Sendable, Identifiable {
     public enum Evidence: String, Codable, Sendable {
         case inputEstimate
         case fullscreen
+        case screenLocked
+        case screenUnlocked
+        case pomodoroBoundary
         case explicitAction
         case interruption
         case unknown
@@ -28,7 +31,7 @@ public struct RestInterval: Codable, Equatable, Sendable, Identifiable {
 
     public let id: UUID
     public let scheduleID: UUID?
-    public let start: Date
+    public private(set) var start: Date
     public let end: Date
     public let startEvidence: Evidence
     public let endEvidence: Evidence
@@ -79,6 +82,31 @@ public struct RestInterval: Codable, Equatable, Sendable, Identifiable {
     public var displayedBounds: (start: Date, end: Date) {
         if case let .bounds(start, end) = correction { return (start, end) }
         return (start, end)
+    }
+
+    mutating func refineInferredStart(with interval: Self) -> Bool {
+        guard startEvidence == .inputEstimate, endEvidence == .screenLocked,
+              interval.start > start, interval.start <= min(end, observedFrom ?? end) else { return false }
+        var unrefined = interval
+        unrefined.start = start
+        unrefined.correction = correction
+        guard unrefined == self else { return false }
+        start = interval.start
+        return true
+    }
+
+    var isObservedScreenLock: Bool {
+        (startEvidence == .screenLocked || startEvidence == .pomodoroBoundary)
+            && (endEvidence == .screenUnlocked || endEvidence == .pomodoroBoundary)
+    }
+
+    mutating func replaceScreenLockEvidence(with interval: Self) -> Bool {
+        guard isObservedScreenLock, interval.isObservedScreenLock, id == interval.id else { return false }
+        var updated = interval
+        updated.correction = correction
+        guard updated != self else { return false }
+        self = updated
+        return true
     }
 
     private var isObservedFullscreen: Bool {

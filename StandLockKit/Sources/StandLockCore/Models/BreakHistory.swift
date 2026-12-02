@@ -42,6 +42,7 @@ public struct BreakHistory: Codable, Sendable {
     private var inputObservationGaps: [UUID: InputObservationGap] = [:]
     /// Settlements written after the live counters moved to another day.
     private var priorDayCompletions: [String: Set<UUID>] = [:]
+    private var priorDaySkips: [String: Set<UUID>] = [:]
     /// Weekdays at least one enabled schedule runs on. A past day without a record is only a
     /// missed day if a break could have been due on it; the app sets this from its schedules.
     /// Not persisted, like `revision`.
@@ -51,7 +52,7 @@ public struct BreakHistory: Codable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case records, bestStreak, intervalTimingBeganAt, intervals, priorDayCompletions
+        case records, bestStreak, intervalTimingBeganAt, intervals, priorDayCompletions, priorDaySkips
         case workIntervals, inputObservationGaps
     }
 
@@ -69,6 +70,7 @@ public struct BreakHistory: Codable, Sendable {
         workIntervals = try values.decodeIfPresent([UUID: WorkInterval].self, forKey: .workIntervals) ?? [:]
         inputObservationGaps = try values.decodeIfPresent([UUID: InputObservationGap].self, forKey: .inputObservationGaps) ?? [:]
         priorDayCompletions = try values.decodeIfPresent([String: Set<UUID>].self, forKey: .priorDayCompletions) ?? [:]
+        priorDaySkips = try values.decodeIfPresent([String: Set<UUID>].self, forKey: .priorDaySkips) ?? [:]
     }
 
     public func record(for dateKey: String) -> DailyBreakRecord? {
@@ -138,7 +140,7 @@ public struct BreakHistory: Codable, Sendable {
         guard let record = records[key] else { return stats }
         var restored = stats
         restored.breaksCompleted = max(stats.breaksCompleted, record.breaksCompleted - (priorDayCompletions[key]?.count ?? 0))
-        restored.breaksSkipped = max(stats.breaksSkipped, record.breaksSkipped)
+        restored.breaksSkipped = max(stats.breaksSkipped, record.breaksSkipped - (priorDaySkips[key]?.count ?? 0))
         restored.breaksEscaped = max(stats.breaksEscaped, record.breaksEscaped)
         restored.breaksDeferred = max(stats.breaksDeferred, record.breaksDeferred ?? 0)
         if let seconds = record.pomodoroBreakSeconds {
@@ -156,6 +158,7 @@ public struct BreakHistory: Codable, Sendable {
         let dateKey = DailyBreakRecord.dateKey(from: stats.date)
         var record = records[dateKey] ?? DailyBreakRecord(dateKey: dateKey, hadActiveSchedule: hasActiveSchedule)
         record.merge(stats, priorDayCompletions: priorDayCompletions[dateKey]?.count ?? 0,
+                     priorDaySkips: priorDaySkips[dateKey]?.count ?? 0,
                      hasActiveSchedule: hasActiveSchedule)
         guard record != records[dateKey] else { return false }
         upsert(record)
@@ -165,7 +168,8 @@ public struct BreakHistory: Codable, Sendable {
     @discardableResult
     public mutating func recordPriorDayCompletion(roundID: UUID, on date: Date) -> Bool {
         let key = DailyBreakRecord.dateKey(from: date)
-        guard priorDayCompletions[key, default: []].insert(roundID).inserted else { return false }
+        guard priorDaySkips[key]?.contains(roundID) != true,
+              priorDayCompletions[key, default: []].insert(roundID).inserted else { return false }
         var record = records[key] ?? DailyBreakRecord(dateKey: key)
         record.breaksCompleted += 1
         record.hadActiveSchedule = true
@@ -177,9 +181,27 @@ public struct BreakHistory: Codable, Sendable {
     }
 
     @discardableResult
+    public mutating func recordPriorDaySkip(roundID: UUID, on date: Date) -> Bool {
+        let key = DailyBreakRecord.dateKey(from: date)
+        guard priorDayCompletions[key]?.contains(roundID) != true,
+              priorDaySkips[key, default: []].insert(roundID).inserted else { return false }
+        var record = records[key] ?? DailyBreakRecord(dateKey: key)
+        record.breaksSkipped += 1
+        record.hadActiveSchedule = true
+        upsert(record)
+        return true
+    }
+
+    @discardableResult
     public mutating func recordInterval(_ interval: RestInterval) -> Bool {
-        guard interval.start <= interval.end, intervals[interval.id] == nil else { return false }
-        intervals[interval.id] = interval
+        guard interval.start <= interval.end else { return false }
+        if var existing = intervals[interval.id] {
+            guard existing.refineInferredStart(with: interval) ||
+                  existing.replaceScreenLockEvidence(with: interval) else { return false }
+            intervals[interval.id] = existing
+        } else {
+            intervals[interval.id] = interval
+        }
         revision += 1
         return true
     }
@@ -230,6 +252,9 @@ public struct BreakHistory: Codable, Sendable {
     public func restIntervals(for period: StatsPeriod, referenceDate: Date = Date()) -> [RestInterval] {
         let window = periodWindow(for: period, referenceDate: referenceDate)
         return intervals.values.filter { interval in
+            guard interval.correction != nil || !interval.isObservedScreenLock || interval.start < interval.end else {
+                return false
+            }
             let bounds = interval.displayedBounds
             return bounds.start < window.end && (bounds.end > window.start || bounds.start == window.start)
         }.sorted { lhs, rhs in
@@ -258,6 +283,7 @@ public struct BreakHistory: Codable, Sendable {
         let before = retainedRecordCount
         records = records.filter { $0.key >= dateKey }
         priorDayCompletions = priorDayCompletions.filter { $0.key >= dateKey }
+        priorDaySkips = priorDaySkips.filter { $0.key >= dateKey }
         if let cutoff = DailyBreakRecord.date(from: dateKey) {
             intervals = intervals.filter { max($0.value.end, $0.value.displayedBounds.end) >= cutoff }
             workIntervals = workIntervals.filter { $0.value.isOpen || $0.value.knownThrough >= cutoff }
@@ -269,7 +295,8 @@ public struct BreakHistory: Codable, Sendable {
     }
 
     private var retainedRecordCount: Int {
-        records.count + intervals.count + priorDayCompletions.count + workIntervals.count + inputObservationGaps.count
+        records.count + intervals.count + priorDayCompletions.count + priorDaySkips.count
+            + workIntervals.count + inputObservationGaps.count
     }
 
     // MARK: - Streak

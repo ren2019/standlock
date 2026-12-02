@@ -72,6 +72,41 @@ struct StatisticsTimelineTests {
         #expect(timeline.aggregate.recordedBreakTime == 25 * 60)
     }
 
+    @Test func actualLockIsObservedRestOnBothSidesOfMidnight() throws {
+        let midnight = instant("2025-06-04T00:00:00Z")
+        let lockedAt = midnight - 240
+        let unlockedAt = midnight + 240
+        var history = BreakHistory()
+        history.recordInterval(RestInterval(start: lockedAt - 360, end: lockedAt,
+                                            startEvidence: .inputEstimate, endEvidence: .screenLocked))
+        history.recordInterval(RestInterval(start: lockedAt, end: unlockedAt,
+                                            startEvidence: .screenLocked, endEvidence: .screenUnlocked))
+        let timeline = StatisticsTimeline(history: history, period: .week, anchor: unlockedAt,
+                                          now: unlockedAt, calendar: calendar())
+        let firstDay = try #require(timeline.days.first { $0.date == midnight - 86400 })
+        let secondDay = try #require(timeline.days.first { $0.date == midnight })
+        #expect(firstDay.segments.map(\.kind) == [.inferredRest, .observedRest])
+        #expect(firstDay.recordedRestDuration == 600)
+        #expect(secondDay.segments.map(\.kind) == [.observedRest])
+        #expect(secondDay.recordedRestDuration == 240)
+        #expect(timeline.aggregate.recordedBreakTime == 840)
+    }
+
+    @Test func lockSegmentsClippedToPomodoroSessionsRemainObservedRest() {
+        let start = instant("2025-06-03T10:00:00Z")
+        var history = BreakHistory()
+        history.recordInterval(RestInterval(start: start, end: start + 60,
+                                            startEvidence: .screenLocked, endEvidence: .pomodoroBoundary))
+        history.recordInterval(RestInterval(start: start + 120, end: start + 180,
+                                            startEvidence: .pomodoroBoundary, endEvidence: .pomodoroBoundary))
+        history.recordInterval(RestInterval(start: start + 240, end: start + 300,
+                                            startEvidence: .pomodoroBoundary, endEvidence: .screenUnlocked))
+        let now = start + 600
+        let timeline = StatisticsTimeline(history: history, period: .today, anchor: now, now: now, calendar: calendar())
+        #expect(timeline.days[0].segments.map(\.kind) == [.observedRest, .observedRest, .observedRest])
+        #expect(timeline.aggregate.recordedBreakTime == 180)
+    }
+
     @Test(arguments: [StatsPeriod.today, .week, .month])
     func correctionsChangeIntervalCreditButRetainFullEditableBoundsAndLegacyEstimate(period: StatsPeriod) throws {
         var history = BreakHistory()

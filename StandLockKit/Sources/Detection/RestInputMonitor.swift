@@ -26,6 +26,11 @@ public final class RestInputMonitor {
 
     public init() {}
 
+    public func availability(at now: Date) -> RestInputEvent? {
+        guard receive != nil else { return nil }
+        return lastPoll == nil ? .unavailable(at: now) : .available(at: now)
+    }
+
     public func start(_ receive: @escaping (RestInputEvent) -> Void) {
         stop()
         self.receive = receive

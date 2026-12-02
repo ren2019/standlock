@@ -34,9 +34,10 @@ public struct DailyBreakRecord: Codable, Sendable, Identifiable, Equatable {
 
     public var totalBreaks: Int { breaksCompleted + breaksSkipped + breaksEscaped }
 
-    mutating func merge(_ stats: BreakStatistics, priorDayCompletions: Int = 0, hasActiveSchedule: Bool) {
+    mutating func merge(_ stats: BreakStatistics, priorDayCompletions: Int = 0, priorDaySkips: Int = 0,
+                        hasActiveSchedule: Bool) {
         breaksCompleted = max(breaksCompleted, stats.breaksCompleted + priorDayCompletions)
-        breaksSkipped = max(breaksSkipped, stats.breaksSkipped)
+        breaksSkipped = max(breaksSkipped, stats.breaksSkipped + priorDaySkips)
         breaksEscaped = max(breaksEscaped, stats.breaksEscaped)
         if stats.breaksDeferred > 0 {
             breaksDeferred = max(breaksDeferred ?? 0, stats.breaksDeferred)

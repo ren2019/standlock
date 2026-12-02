@@ -132,6 +132,29 @@ struct RestHistoryTests {
         #expect(history.aggregateStats(for: .today, referenceDate: start).recordedBreakTime == 420)
     }
 
+    @Test func revisingAPreviouslyRecordedLockPreservesManualCorrection() throws {
+        let start = Calendar.current.startOfDay(for: Date()) + 3600
+        let original = RestInterval(start: start, end: start + 300,
+                                    startEvidence: .screenLocked, endEvidence: .screenUnlocked)
+        let corrected = RestInterval.Correction.bounds(start: start + 10, end: start + 130)
+        var history = BreakHistory()
+        let inserted = history.recordInterval(original)
+        let appliedCorrection = history.correctInterval(id: original.id, with: corrected, now: start + 300)
+        #expect(inserted)
+        #expect(appliedCorrection)
+        let revised = RestInterval(id: original.id, start: start, end: start + 60,
+                                   startEvidence: .screenLocked, endEvidence: .screenUnlocked)
+
+        let updated = history.recordInterval(revised)
+        let replayed = history.recordInterval(revised)
+        #expect(updated)
+        #expect(!replayed)
+        let stored = try #require(history.restIntervals(for: .today, referenceDate: start).first)
+        #expect(stored.end == start + 60)
+        #expect(stored.correction == corrected)
+        #expect(history.aggregateStats(for: .today, referenceDate: start).recordedBreakTime == 120)
+    }
+
     @Test func interruptedIdleNeedsConfirmationButKnownFullscreenStillCounts() {
         let start = date("2026-06-01", hour: 10)
         let end = start.addingTimeInterval(400)
@@ -148,6 +171,43 @@ struct RestHistoryTests {
         let confirmed = history.correctInterval(id: interrupted.id, with: .bounds(start: start, end: end))
         #expect(confirmed)
         #expect(history.aggregateStats(for: .today, referenceDate: start).recordedBreakTime == 640)
+    }
+
+    @Test func lateInputShortensLockPreludeAndKeepsManualCorrection() throws {
+        let start = date("2026-06-01", hour: 10)
+        let lockedAt = start + 150
+        let id = UUID()
+        let estimated = RestInterval(id: id, start: start, end: lockedAt,
+                                     startEvidence: .inputEstimate, endEvidence: .screenLocked)
+        let actual = RestInterval(start: lockedAt, end: lockedAt + 160,
+                                  startEvidence: .screenLocked, endEvidence: .screenUnlocked)
+        var history = BreakHistory()
+        history.recordInterval(estimated)
+        history.recordInterval(actual)
+        #expect(history.aggregateStats(for: .today, referenceDate: start).recordedBreakTime == 310)
+
+        let shortened = RestInterval(id: id, start: start + 120, end: lockedAt,
+                                      startEvidence: .inputEstimate, endEvidence: .screenLocked)
+        let didShorten = history.recordInterval(shortened)
+        #expect(didShorten)
+        #expect(history.aggregateStats(for: .today, referenceDate: start).recordedBreakTime == 190)
+
+        let correction = RestInterval.Correction.bounds(start: start + 90, end: lockedAt)
+        history.correctInterval(id: id, with: correction, now: lockedAt + 160)
+        let disproved = RestInterval(id: id, start: lockedAt, end: lockedAt,
+                                     startEvidence: .inputEstimate, endEvidence: .screenLocked)
+        let didRemove = history.recordInterval(disproved)
+        #expect(didRemove)
+        history = try JSONDecoder().decode(BreakHistory.self, from: JSONEncoder().encode(history))
+        let staleReplay = history.recordInterval(shortened)
+        #expect(!staleReplay)
+        let stored = try #require(history.restIntervals(for: .today, referenceDate: start).first { $0.id == id })
+        #expect(stored.start == lockedAt)
+        #expect(stored.correction == correction)
+        #expect(history.aggregateStats(for: .today, referenceDate: start).recordedBreakTime == 220)
+
+        history.correctInterval(id: id, with: nil)
+        #expect(history.aggregateStats(for: .today, referenceDate: start).recordedBreakTime == 160)
     }
 
     @Test func aBriefPostponedReminderKeepsItsActionWithoutAddingRestTime() throws {
@@ -189,25 +249,38 @@ struct RestHistoryTests {
         #expect(history.aggregateStats(for: .today, referenceDate: today).recordedBreakTime == 420)
     }
 
-    @Test func lateCompletionStaysOnItsOwnDayAndSurvivesQueuedSnapshotsAndReplay() throws {
+    @Test func lateOutcomesStayOnTheirOwnDayAndSurviveQueuedSnapshotsAndReplay() throws {
         let yesterday = date("2026-06-01", hour: 23)
         let today = date("2026-06-02")
-        let roundID = UUID()
+        let completedID = UUID()
+        let skippedID = UUID()
         var history = BreakHistory()
         var prior = BreakStatistics(date: yesterday)
         prior.breaksCompleted = 1
+        prior.breaksSkipped = 1
         history.recordDay(prior, hasActiveSchedule: true)
-        let written = history.recordPriorDayCompletion(roundID: roundID, on: yesterday)
-        #expect(written)
+        let wroteCompletion = history.recordPriorDayCompletion(roundID: completedID, on: yesterday)
+        let wroteSkip = history.recordPriorDaySkip(roundID: skippedID, on: yesterday)
+        #expect(wroteCompletion)
+        #expect(wroteSkip)
         prior.breaksCompleted = 2
+        prior.breaksSkipped = 3
         history.recordDay(prior, hasActiveSchedule: true)
 
         history = try JSONDecoder().decode(BreakHistory.self, from: JSONEncoder().encode(history))
-        let repeatedWrite = history.recordPriorDayCompletion(roundID: roundID, on: yesterday)
-        #expect(!repeatedWrite)
-        #expect(history.aggregateStats(for: .today, referenceDate: yesterday).totalCompleted == 3)
-        #expect(history.aggregateStats(for: .today, referenceDate: today).totalCompleted == 0)
-        #expect(history.restoringLiveCounters(prior).breaksCompleted == 2)
+        let repeatedCompletion = history.recordPriorDayCompletion(roundID: completedID, on: yesterday)
+        let repeatedSkip = history.recordPriorDaySkip(roundID: skippedID, on: yesterday)
+        #expect(!repeatedCompletion)
+        #expect(!repeatedSkip)
+        let yesterdayStats = history.aggregateStats(for: .today, referenceDate: yesterday)
+        let todayStats = history.aggregateStats(for: .today, referenceDate: today)
+        #expect(yesterdayStats.totalCompleted == 3)
+        #expect(yesterdayStats.totalSkipped == 4)
+        #expect(todayStats.totalCompleted == 0)
+        #expect(todayStats.totalSkipped == 0)
+        let restored = history.restoringLiveCounters(prior)
+        #expect(restored.breaksCompleted == 2)
+        #expect(restored.breaksSkipped == 3)
     }
 
     @Test func lateCompletionCanExtendTheCurrentAndBestStreak() {
