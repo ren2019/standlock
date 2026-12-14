@@ -16,6 +16,8 @@ struct LocalStatusTests {
         scheduler.nextBreakTimeToReturn = Date().addingTimeInterval(0.1)
         let locker = MockLocker()
         let coordinator = BreakCoordinator(scheduler: scheduler, detector: MockDetector(), locker: locker)
+        var emittedIntervals: [RestInterval] = []
+        coordinator.onRestInterval = { emittedIntervals.append($0) }
         let publisher = LocalStatusPublisher(directory: directory, notificationName: .init(UUID().uuidString)) {
             let now = Date()
             let plan = coordinator.localStatus(now: now)
@@ -44,6 +46,40 @@ struct LocalStatusTests {
         #expect(exported["continuousWorkStartedAt"] as? String == ISO8601DateFormatter().string(from: start))
         #expect(coordinator.currentStatistics.breaksSkipped == 1)
         #expect(coordinator.currentStatistics.breaksCompleted == 0)
+        let interval = try #require(emittedIntervals.first)
+        #expect(emittedIntervals.count == 1)
+        #expect(interval.outcome == .skipped)
+        if partialRestSeconds == 0 {
+            #expect(interval.recordedRange == nil)
+        } else {
+            let duration = try #require(interval.recordedRange?.duration)
+            #expect(abs(duration - 240) < 0.001)
+        }
+    }
+
+    @Test(arguments: [LocalStatusSnapshot.PlanState.paused, .deferred])
+    func pausedAndDeferredStatesKeepTheContinuousWorkAnchor(expectedState: LocalStatusSnapshot.PlanState) async throws {
+        let start = Date()
+        let scheduler = MockScheduler()
+        scheduler.nextBreakTimeToReturn = start + (expectedState == .paused ? 2400 : 0.05)
+        let detector = MockDetector()
+        detector.contextToReturn = DetectionContext(cameraActive: true)
+        let coordinator = BreakCoordinator(
+            scheduler: scheduler, detector: detector, locker: MockLocker(), deferralPollingInterval: 0.05
+        )
+        defer { coordinator.stop() }
+        coordinator.start(with: [makeSchedule(breakInterval: 2400, breakDuration: 300)],
+                          preferences: AppPreferences(cameraDetection: .deferBreak, idleDetectionEnabled: false), now: start)
+
+        if expectedState == .paused {
+            coordinator.pause(for: 600, now: start)
+        } else {
+            try #require(await waitUntil { coordinator.localStatus().planState == .deferred })
+        }
+
+        let status = coordinator.localStatus()
+        #expect(status.planState == expectedState)
+        #expect(status.continuousWorkStartedAt == start)
     }
 
     private enum UncompletedExit: CaseIterable {

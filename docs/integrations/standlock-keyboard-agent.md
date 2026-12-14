@@ -31,13 +31,13 @@ MBR 于 2026-11-20 验收 StandLock Fork Preview 0.17.0 Build 37（`a282dca`）�
 
 | 字段 | 类型与用法 |
 |---|---|
-| `schemaVersion` | 整数 `2`。当前读取器按版本 2 解析。 |
+| `schemaVersion` | 整数 `2`。读取器必须支持并校验版本 2，不得按 v1 解析。 |
 | `updatedAt` | ISO 8601 UTC 时间。用当前时间减去它计算快照年龄，超过 15 秒视为过期。 |
 | `planState` | 见下表。用于键盘的计划提示。 |
 | `nextBreakAt` | ISO 8601 UTC 时间或 `null`。存在时，用 `max(0, nextBreakAt - now)` 计算剩余时间。允许跨天。 |
 | `postponeCount` | 非负整数。本次普通休息的手动推迟次数，等待和重现时均保留，本轮结束后归零。早期 v1 快照省略该字段时，省略次数提示。 |
 | `inputIdleSeconds` | 非负秒数，可能有小数，取不到时为 `null`。它反映快照采样时距最近一次 macOS 输入的时间。工作、休息和推迟期间均可能有输入或空闲。 |
-| `continuousWorkStartedAt` | ISO 8601 UTC 时间或 `null`。当前连续工作段的起点。普通计划为 `inactive` 或 Pomodoro 会话期间为 `null`。 |
+| `continuousWorkStartedAt` | ISO 8601 UTC 时间或 `null`。当前连续工作段的起点。普通计划为 `paused` 或 `deferred` 时保留原起点，为 `inactive` 或 Pomodoro 会话期间为 `null`。 |
 
 | `planState` | 语义 |
 |---|---|
@@ -58,7 +58,7 @@ MBR 于 2026-11-20 验收 StandLock Fork Preview 0.17.0 Build 37（`a282dca`）�
 work_ms = max(0, now - continuousWorkStartedAt) * 1000
 ```
 
-不要用 `nextBreakAt` 或 `planState` 的转换推算这个时长。成功完成休息和跳过休息都可能出现 `break` 到 `work` 的转换。
+不要用 `nextBreakAt` 或 `planState` 的转换推算这个时长。成功完成休息和跳过休息都可能出现 `break` 到 `work` 的转换。只要起点非空，墙钟时长就随 `now` 继续增长。`paused` 和 `deferred` 状态不得冻结或重置这个时长。
 
 活动休息跳过、立即跳过、休息不足时跳过、菜单跳过、推迟后跳过和逃脱都保留原起点。多次连续跳过仍保留最初的起点。桥接程序继续使用原有 45 分钟首次到期、超时 2 / 5 / 10 分钟逐级升级，以及固件 high-water mark，不把灯光等级或升级策略移入 StandLock。
 
