@@ -94,7 +94,7 @@ struct OrdinaryWorkTimelineTests {
             #expect(closed.knownThrough == noon)
         }
 
-        #expect(coordinator.localStatus(now: afternoon).continuousWorkStartedAt == (joinAtNoon ? start : afternoon))
+        #expect(coordinator.localStatus(now: afternoon).continuousWorkStartedAt == start)
         coordinator.refreshWorkHistory(at: afternoon + 600)
         let work = coordinator.statisticsHistory(log.history, at: afternoon + 600).timelineWorkIntervals
             .sorted { $0.start < $1.start }
@@ -103,7 +103,7 @@ struct OrdinaryWorkTimelineTests {
         #expect(work.last?.start == (joinAtNoon ? start : afternoon))
         #expect(work.last?.knownThrough == afternoon + 600)
         #expect(coordinator.localStatus(now: afternoon + 600).nextBreakAt == afternoon + 2400)
-        #expect(coordinator.localStatus(now: afternoon + 600).continuousWorkStartedAt == (joinAtNoon ? start : afternoon))
+        #expect(coordinator.localStatus(now: afternoon + 600).continuousWorkStartedAt == start)
     }
 
     @Test

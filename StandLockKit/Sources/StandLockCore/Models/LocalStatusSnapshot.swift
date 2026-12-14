@@ -15,7 +15,7 @@ public struct LocalStatusSnapshot: Encodable, Sendable {
     public let continuousWorkStartedAt: Date?
 
     public init(updatedAt: Date, planState: PlanState, nextBreakAt: Date?, postponeCount: Int = 0,
-                inputIdleSeconds: TimeInterval?, continuousWorkStartedAt: Date? = nil) {
+                inputIdleSeconds: TimeInterval?, continuousWorkStartedAt: Date?) {
         self.updatedAt = updatedAt
         self.planState = planState
         self.nextBreakAt = nextBreakAt

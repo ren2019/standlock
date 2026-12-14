@@ -131,7 +131,7 @@ struct LocalStatusTests {
     }
 
     @Test
-    func stateSavedBeforeTheAnchorRecoversItFromThePendingWorkRound() throws {
+    func stateSavedBeforeTheAnchorUsesPendingRoundForBestEffortLegacyMigration() throws {
         let start = Date()
         let schedule = makeSchedule(breakInterval: 2400, breakDuration: 300)
         let saved = EnforcementState(pendingBreakDates: [schedule.id: start + 2400])

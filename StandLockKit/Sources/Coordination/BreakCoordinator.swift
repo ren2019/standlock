@@ -284,7 +284,7 @@ public final class BreakCoordinator {
         restObserverConfigured = state.restObserverConfigured
         beginInputCoverage(at: now)
         waitingForRestReturn = state.waitingForRestReturn
-        continuousWorkStartedAt = state.continuousWorkStartedAt ?? recoveredContinuousWorkStart(from: state, now: now)
+        continuousWorkStartedAt = state.continuousWorkStartedAt ?? bestEffortLegacyContinuousWorkStart(from: state, now: now)
         dailyBreakCounts = state.dailyBreakCounts
         escalationTiers = state.escalationTiers
         cycleIndices = state.cycleIndices
@@ -340,12 +340,23 @@ public final class BreakCoordinator {
         }
     }
 
-    private func recoveredContinuousWorkStart(from state: EnforcementState, now: Date) -> Date? {
+    private func bestEffortLegacyContinuousWorkStart(from state: EnforcementState, now: Date) -> Date? {
         state.pendingBreakDates.compactMap { id, due in
             guard due > now, let schedule = activeSchedules.first(where: { $0.id == id && $0.isEnabled }),
                   isWithinWorkWindow(schedule, at: now) else { return nil }
             return due.addingTimeInterval(-schedule.interval(at: state.cycleIndices[id, default: 0]))
         }.min()
+    }
+
+    private func beginContinuousWorkEpisodeIfNeeded(at now: Date) {
+        guard continuousWorkStartedAt == nil, pomodoro == nil, currentBreak == nil, postponedSchedule == nil,
+              !isSuspended, !isPaused, !isDeferringBreak, breakTimer != nil, pendingBreakDate != nil,
+              workSchedules.contains(where: { isWithinWorkWindow($0, at: now) }) else { return }
+        continuousWorkStartedAt = now
+    }
+
+    private func endContinuousWorkEpisode() {
+        continuousWorkStartedAt = nil
     }
 
     /// Read this before `stop()`, which clears `escalationTiers` on its way out.
@@ -401,11 +412,7 @@ public final class BreakCoordinator {
         guard breakTimer != nil, let pendingBreakDate else { return (.inactive, nil, 0, nil) }
 
         let inWorkWindow = workSchedules.contains { isWithinWorkWindow($0, at: now) }
-        guard inWorkWindow else {
-            continuousWorkStartedAt = nil
-            return (.inactive, pendingBreakDate > now ? pendingBreakDate : nil, 0, nil)
-        }
-        if continuousWorkStartedAt == nil { continuousWorkStartedAt = now }
+        guard inWorkWindow else { return (.inactive, pendingBreakDate > now ? pendingBreakDate : nil, 0, nil) }
         return (.work, pendingBreakDate > now ? pendingBreakDate : nil, 0, continuousWorkStartedAt)
     }
 
@@ -421,7 +428,7 @@ public final class BreakCoordinator {
         if locker.isShowing { locker.dismissOverlay() }
         currentBreak = nil
         currentSource = nil
-        continuousWorkStartedAt = nil
+        endContinuousWorkEpisode()
         escalationTiers.removeAll()
         restTailTimer?.cancel()
         restTailTimer = nil
@@ -1442,7 +1449,7 @@ public final class BreakCoordinator {
             let schedule = flexibleSchedule
             guard !isCapReached(schedule) else {
                 flexibleWorkStarted = false
-                continuousWorkStartedAt = nil
+                endContinuousWorkEpisode()
                 eventContinuation.yield(.scheduleIdle)
                 return
             }
@@ -1482,7 +1489,7 @@ public final class BreakCoordinator {
         }
 
         guard let target = earliest else {
-            continuousWorkStartedAt = nil
+            endContinuousWorkEpisode()
             eventContinuation.yield(.scheduleIdle)
             return
         }
@@ -1494,10 +1501,6 @@ public final class BreakCoordinator {
     }
 
     private func armBreak(for schedule: Schedule, date: Date, now: Date, workStartedAt: Date, isAnchored: Bool) {
-        if continuousWorkStartedAt == nil,
-           workSchedules.contains(where: { isWithinWorkWindow($0, at: now) }) {
-            continuousWorkStartedAt = now
-        }
         // An anchored slot can already have gone by; a break must never open right on top of the
         // skip that scheduled it. The unanchored path keeps its exact slot, short ones included.
         var fireDate = isAnchored ? max(date, now.addingTimeInterval(Self.minimumLeadTime)) : date
@@ -1529,6 +1532,7 @@ public final class BreakCoordinator {
             guard !Task.isCancelled else { return }
             await self.scheduledBreakDue(at: fireDate, context: context)
         }
+        beginContinuousWorkEpisodeIfNeeded(at: now)
     }
 
     /// The preference is read here, not when the timer is armed: `updatePreferences` does not
@@ -1841,7 +1845,7 @@ public final class BreakCoordinator {
 
     /// The one place a completed break is counted: Done, idle credit and time away all end here.
     private func countCompletedBreak(now: Date = Date(), pomodoroDuration: TimeInterval? = nil) {
-        continuousWorkStartedAt = nil
+        endContinuousWorkEpisode()
         updateStatistics(now: now) {
             $0.breaksCompleted += 1
             $0.currentStreak += 1
@@ -1852,7 +1856,7 @@ public final class BreakCoordinator {
     }
 
     private func recordScheduleCompletion(_ schedule: Schedule) {
-        continuousWorkStartedAt = nil
+        endContinuousWorkEpisode()
         escalationTiers[schedule.id] = 0
         if var tracker = repetitionTrackers[schedule.id] {
             tracker.recordBreak()
@@ -2274,7 +2278,7 @@ extension BreakCoordinator {
     }
 
     private func suspendForPomodoro(at date: Date) {
-        continuousWorkStartedAt = nil
+        endContinuousWorkEpisode()
         finishInputCoverage(at: date)
         interruptRestObservation(at: date)
         if waitingForRestReturn != nil {
@@ -2629,6 +2633,7 @@ extension BreakCoordinator {
     }
 
     public func refreshWorkHistory(at now: Date = Date()) {
+        beginContinuousWorkEpisodeIfNeeded(at: now)
         guard onWorkInterval != nil else { return }
         let intervals = workTimeline.observe(at: now, coverage: workCoverage)
         publishWorkIntervals(intervals)

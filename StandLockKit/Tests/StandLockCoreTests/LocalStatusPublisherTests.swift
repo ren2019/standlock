@@ -68,7 +68,8 @@ struct LocalStatusPublisherTests {
         var count = 1
         let publisher = LocalStatusPublisher(directory: directory, notificationName: .init(UUID().uuidString)) {
             LocalStatusSnapshot(
-                updatedAt: now, planState: .postponed, nextBreakAt: nil, postponeCount: count, inputIdleSeconds: nil
+                updatedAt: now, planState: .postponed, nextBreakAt: nil, postponeCount: count,
+                inputIdleSeconds: nil, continuousWorkStartedAt: nil
             )
         }
         publisher.start()
