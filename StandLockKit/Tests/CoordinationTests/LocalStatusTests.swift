@@ -150,6 +150,68 @@ struct LocalStatusTests {
     }
 
     @Test
+    func explicitNullAnchorDoesNotRunLegacyMigrationAfterRoundTrip() throws {
+        let start = Date()
+        let schedule = makeSchedule(breakInterval: 2400, breakDuration: 300)
+        let saved = EnforcementState(
+            pendingBreakDates: [schedule.id: start + 2400], continuousWorkStartedAt: nil
+        )
+        let data = try JSONEncoder().encode(saved)
+        let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(json["continuousWorkStartedAt"] is NSNull)
+        let state = try JSONDecoder().decode(EnforcementState.self, from: data)
+        let coordinator = BreakCoordinator(scheduler: MockScheduler(), detector: MockDetector(), locker: MockLocker())
+        defer { coordinator.stop() }
+
+        coordinator.start(with: [schedule], preferences: AppPreferences(idleDetectionEnabled: false),
+                          statistics: BreakStatistics(date: start), restoring: state, now: start + 600)
+
+        #expect(coordinator.localStatus(now: start + 600).continuousWorkStartedAt == start + 600)
+    }
+
+    @Test
+    func completedRestOnAnotherScheduleDoesNotRestoreADormantAnchor() async throws {
+        let start = Date()
+        let disabledAt = start + 600
+        let completedAt = start + 600
+        let restartedAt = completedAt + 60
+        let pendingBreakA = start + 5400
+        let scheduleA = makeSchedule(breakInterval: 5400, breakDuration: 300)
+        let scheduleB = makeSchedule(breakInterval: 2400, breakDuration: 300, dailyBreakCap: 1)
+        let scheduler = MockScheduler()
+        scheduler.nextBreakTimes = [scheduleA.id: pendingBreakA, scheduleB.id: Date().addingTimeInterval(0.1)]
+        let preferences = AppPreferences(idleDetectionEnabled: false)
+        let original = BreakCoordinator(scheduler: scheduler, detector: MockDetector(), locker: MockLocker())
+        defer { original.stop() }
+        original.start(with: [scheduleA], preferences: preferences,
+                       statistics: BreakStatistics(date: start), now: start)
+        #expect(original.localStatus(now: start).continuousWorkStartedAt == start)
+        let disabledState = original.captureEnforcementState()
+        original.stop(now: disabledAt)
+
+        let locker = MockLocker()
+        let withoutA = BreakCoordinator(scheduler: scheduler, detector: MockDetector(), locker: locker)
+        defer { withoutA.stop() }
+        withoutA.start(with: [scheduleB], preferences: preferences,
+                       statistics: BreakStatistics(date: start), restoring: disabledState, now: disabledAt)
+        try #require(await waitUntil { locker.isShowing })
+        withoutA.completeActiveBreak(now: completedAt)
+        #expect(withoutA.localStatus(now: completedAt).continuousWorkStartedAt == nil)
+        let completedState = try JSONDecoder().decode(EnforcementState.self,
+            from: JSONEncoder().encode(withoutA.captureEnforcementState()))
+        withoutA.stop(now: completedAt)
+
+        let reopened = BreakCoordinator(scheduler: scheduler, detector: MockDetector(), locker: MockLocker())
+        defer { reopened.stop() }
+        reopened.start(with: [scheduleA, scheduleB], preferences: preferences,
+                       statistics: BreakStatistics(date: start), restoring: completedState, now: restartedAt)
+
+        let status = reopened.localStatus(now: restartedAt)
+        #expect(status.nextBreakAt == pendingBreakA)
+        #expect(status.continuousWorkStartedAt == restartedAt)
+    }
+
+    @Test
     func inactiveStatesDoNotPublishTheStoredAnchor() {
         let start = Date()
         let scheduler = MockScheduler()

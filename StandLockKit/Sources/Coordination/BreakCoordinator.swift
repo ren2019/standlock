@@ -30,6 +30,7 @@ public struct EnforcementState: Codable, Sendable {
     public var postponedScheduleSlot: Date?
     public var waitingForRestReturn: RestReturnWait?
     public var continuousWorkStartedAt: Date?
+    var canMigrateLegacyContinuousWorkStart = false
     var systemRest = SystemRestState()
     var postponedRound: ScheduledRestRound?
     var postponedAt: Date?
@@ -59,6 +60,29 @@ public struct EnforcementState: Codable, Sendable {
         self.postponedScheduleSlot = postponedScheduleSlot
         self.waitingForRestReturn = waitingForRestReturn
         self.continuousWorkStartedAt = continuousWorkStartedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        dailyBreakCounts = try container.decode([UUID: Int].self, forKey: .dailyBreakCounts)
+        escalationTiers = try container.decode([UUID: Int].self, forKey: .escalationTiers)
+        cycleIndices = try container.decode([UUID: Int].self, forKey: .cycleIndices)
+        repetitionIndices = try container.decode([UUID: Int].self, forKey: .repetitionIndices)
+        pendingBreakDates = try container.decode([UUID: Date].self, forKey: .pendingBreakDates)
+        waitingForRestReturn = try container.decodeIfPresent(RestReturnWait.self, forKey: .waitingForRestReturn)
+        continuousWorkStartedAt = try container.decodeIfPresent(Date.self, forKey: .continuousWorkStartedAt)
+        canMigrateLegacyContinuousWorkStart = !container.contains(.continuousWorkStartedAt)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(dailyBreakCounts, forKey: .dailyBreakCounts)
+        try container.encode(escalationTiers, forKey: .escalationTiers)
+        try container.encode(cycleIndices, forKey: .cycleIndices)
+        try container.encode(repetitionIndices, forKey: .repetitionIndices)
+        try container.encode(pendingBreakDates, forKey: .pendingBreakDates)
+        try container.encodeIfPresent(waitingForRestReturn, forKey: .waitingForRestReturn)
+        try container.encode(continuousWorkStartedAt, forKey: .continuousWorkStartedAt)
     }
 }
 
@@ -284,7 +308,10 @@ public final class BreakCoordinator {
         restObserverConfigured = state.restObserverConfigured
         beginInputCoverage(at: now)
         waitingForRestReturn = state.waitingForRestReturn
-        continuousWorkStartedAt = state.continuousWorkStartedAt ?? bestEffortLegacyContinuousWorkStart(from: state, now: now)
+        continuousWorkStartedAt = state.continuousWorkStartedAt
+        if continuousWorkStartedAt == nil, state.canMigrateLegacyContinuousWorkStart {
+            continuousWorkStartedAt = bestEffortLegacyContinuousWorkStart(from: state, now: now)
+        }
         dailyBreakCounts = state.dailyBreakCounts
         escalationTiers = state.escalationTiers
         cycleIndices = state.cycleIndices
