@@ -52,10 +52,10 @@ MBR 于 2026-11-20 验收 StandLock Fork Preview 0.17.0 Build 37（`a282dca`）�
 
 连续工作段与工作循环分开。跳过休息后可以开始下一轮工作，但连续工作段仍从第一次普通工作的起点计算。
 
-`continuousWorkStartedAt` 非空时，桥接程序用以下公式取得连续工作毫秒数：
+`continuousWorkStartedAt` 非空时，先计算它与 `now` 的非负时间差。时间差不是秒时先换算为秒，再乘 1000，得到固件消费的连续工作毫秒数。以下公式中的时间差以秒计：
 
 ```text
-work_ms = now - continuousWorkStartedAt
+work_ms = max(0, now - continuousWorkStartedAt) * 1000
 ```
 
 不要用 `nextBreakAt` 或 `planState` 的转换推算这个时长。成功完成休息和跳过休息都可能出现 `break` 到 `work` 的转换。
