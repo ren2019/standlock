@@ -13,7 +13,12 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) before changing anything. It covers setu
 - Do not add dependencies without an issue agreeing to it first.
 - Keep AI out of git metadata: no `Co-Authored-By:` trailers naming an AI tool, no "Generated with" lines in commits or PR descriptions.
 
-For issue tracking, triage, and domain vocabulary, see [Agent skills](CLAUDE.md#agent-skills).
+## Agent skills
+
+- **Issue tracker.** Read [issue-tracker.md](docs/agents/issue-tracker.md) before accessing GitHub Issues.
+- **Issue labels.** Read [issue-labels.md](docs/agents/issue-labels.md) before creating or triaging an issue, changing labels, or selecting work to start.
+- **Triage labels.** Use [triage-labels.md](docs/agents/triage-labels.md) to map triage roles to GitHub labels.
+- **Domain docs.** Read [domain.md](docs/agents/domain.md) before exploring a StandLock domain topic.
 
 ## Personal preview packaging
 
