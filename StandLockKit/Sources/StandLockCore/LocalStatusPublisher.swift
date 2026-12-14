@@ -50,6 +50,7 @@ public final class LocalStatusPublisher {
         let planChanged = lastPublished?.planState != status.planState
             || lastPublished?.nextBreakAt != status.nextBreakAt
             || lastPublished?.postponeCount != status.postponeCount
+            || lastPublished?.continuousWorkStartedAt != status.continuousWorkStartedAt
         guard heartbeat || planChanged else { return }
         do {
             let files = FileManager.default

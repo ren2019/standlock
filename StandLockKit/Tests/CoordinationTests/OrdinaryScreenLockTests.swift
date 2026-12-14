@@ -58,6 +58,7 @@ struct OrdinaryScreenLockTests {
         defer { coordinator.stop() }
 
         let shown = try await fixture.showBreak()
+        let originalAnchor = try #require(coordinator.localStatus(now: shown).continuousWorkStartedAt)
         let locked = shown + 120
         let unlocked = locked + lockedDuration
         coordinator.handleScreenLock(now: locked)
@@ -71,11 +72,13 @@ struct OrdinaryScreenLockTests {
         #expect(fixture.recordedRest(from: shown, through: unlocked) == 120 + lockedDuration)
         #expect(fixture.lockRanges == [DateInterval(start: locked, end: unlocked)])
         #expect(coordinator.localStatus(now: unlocked).nextBreakAt == (completed ? nil : unlocked + 2400))
+        #expect(coordinator.localStatus(now: unlocked).continuousWorkStartedAt == (completed ? nil : originalAnchor))
 
         coordinator.observeRestInput(.available(at: unlocked))
         let returned = unlocked + 600
         coordinator.observeRestInput(.returned(at: returned))
         #expect(coordinator.localStatus(now: returned).nextBreakAt == (completed ? returned : unlocked) + 2400)
+        #expect(coordinator.localStatus(now: returned).continuousWorkStartedAt == (completed ? returned : originalAnchor))
         #expect(fixture.locker.showCount == 1)
     }
 

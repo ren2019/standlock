@@ -29,6 +29,7 @@ public struct EnforcementState: Codable, Sendable {
     public var postponedScheduleCount: Int = 0
     public var postponedScheduleSlot: Date?
     public var waitingForRestReturn: RestReturnWait?
+    public var continuousWorkStartedAt: Date?
     var systemRest = SystemRestState()
     var postponedRound: ScheduledRestRound?
     var postponedAt: Date?
@@ -40,13 +41,14 @@ public struct EnforcementState: Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case dailyBreakCounts, escalationTiers, cycleIndices, repetitionIndices, pendingBreakDates, waitingForRestReturn
+        case continuousWorkStartedAt
     }
 
     public init(dailyBreakCounts: [UUID: Int] = [:], escalationTiers: [UUID: Int] = [:],
                 cycleIndices: [UUID: Int] = [:], repetitionIndices: [UUID: Int] = [:],
                 pendingBreakDates: [UUID: Date] = [:], postponedScheduleID: UUID? = nil,
                 postponedScheduleCount: Int = 0, postponedScheduleSlot: Date? = nil,
-                waitingForRestReturn: RestReturnWait? = nil) {
+                waitingForRestReturn: RestReturnWait? = nil, continuousWorkStartedAt: Date? = nil) {
         self.dailyBreakCounts = dailyBreakCounts
         self.escalationTiers = escalationTiers
         self.cycleIndices = cycleIndices
@@ -56,6 +58,7 @@ public struct EnforcementState: Codable, Sendable {
         self.postponedScheduleCount = postponedScheduleCount
         self.postponedScheduleSlot = postponedScheduleSlot
         self.waitingForRestReturn = waitingForRestReturn
+        self.continuousWorkStartedAt = continuousWorkStartedAt
     }
 }
 
@@ -200,6 +203,7 @@ public final class BreakCoordinator {
     /// same way: with every schedule off the coordinator still runs, for a Pomodoro session.
     private var dormantRepetitionIndices: [UUID: Int] = [:]
     private var ordinaryRound: ScheduledRestRound?
+    private var continuousWorkStartedAt: Date?
     private var restObservation: RestObservation?
     private var recentRestBoundaries: [RestObservationBoundary] = []
     private var restPresentation: RestPresentation?
@@ -280,6 +284,7 @@ public final class BreakCoordinator {
         restObserverConfigured = state.restObserverConfigured
         beginInputCoverage(at: now)
         waitingForRestReturn = state.waitingForRestReturn
+        continuousWorkStartedAt = state.continuousWorkStartedAt ?? recoveredContinuousWorkStart(from: state, now: now)
         dailyBreakCounts = state.dailyBreakCounts
         escalationTiers = state.escalationTiers
         cycleIndices = state.cycleIndices
@@ -335,6 +340,14 @@ public final class BreakCoordinator {
         }
     }
 
+    private func recoveredContinuousWorkStart(from state: EnforcementState, now: Date) -> Date? {
+        state.pendingBreakDates.compactMap { id, due in
+            guard due > now, let schedule = activeSchedules.first(where: { $0.id == id && $0.isEnabled }),
+                  isWithinWorkWindow(schedule, at: now) else { return nil }
+            return due.addingTimeInterval(-schedule.interval(at: state.cycleIndices[id, default: 0]))
+        }.min()
+    }
+
     /// Read this before `stop()`, which clears `escalationTiers` on its way out.
     public func captureEnforcementState() -> EnforcementState {
         // A restored postponed break skips `scheduleNextBreak`, so restored slots can still be unconsumed.
@@ -351,7 +364,8 @@ public final class BreakCoordinator {
             postponedScheduleID: postponedSchedule?.schedule.id ?? dormantPostponedSchedule?.id,
             postponedScheduleCount: postponedSchedule?.count ?? dormantPostponedSchedule?.count ?? 0,
             postponedScheduleSlot: postponedSchedule?.slot ?? dormantPostponedSchedule?.slot,
-            waitingForRestReturn: waitingForRestReturn
+            waitingForRestReturn: waitingForRestReturn,
+            continuousWorkStartedAt: continuousWorkStartedAt
         )
         state.systemRest = systemRest
         state.systemRest.pausedUntil = pausedUntil
@@ -368,23 +382,31 @@ public final class BreakCoordinator {
     /// The ordinary schedule's state for local readers. A postpone can have a countdown and
     /// still be a postponed break, even though the menu bar displays only the countdown.
     public func localStatus(now: Date = Date()) -> (
-        planState: LocalStatusSnapshot.PlanState, nextBreakAt: Date?, postponeCount: Int
+        planState: LocalStatusSnapshot.PlanState, nextBreakAt: Date?, postponeCount: Int,
+        continuousWorkStartedAt: Date?
     ) {
-        if pomodoro != nil { return (.inactive, nil, 0) }
+        if pomodoro != nil { return (.inactive, nil, 0, nil) }
         if currentBreak != nil {
-            return (currentSchedule == nil ? .inactive : .breakActive, nil, currentSource?.postponeCount ?? 0)
+            return (currentSchedule == nil ? .inactive : .breakActive, nil, currentSource?.postponeCount ?? 0,
+                    currentSchedule == nil ? nil : continuousWorkStartedAt)
         }
         if let postponedSchedule {
             let returnAt = postponedClearSince.map { postponeReturnDate(since: $0) }
-            return (.postponed, returnAt.flatMap { $0 > now ? $0 : nil }, postponedSchedule.count)
+            return (.postponed, returnAt.flatMap { $0 > now ? $0 : nil }, postponedSchedule.count,
+                    continuousWorkStartedAt)
         }
-        if isSuspended { return (.inactive, nil, 0) }
-        if isPaused { return (.paused, nil, 0) }
-        if isDeferringBreak { return (.deferred, nil, 0) }
-        guard breakTimer != nil, let pendingBreakDate else { return (.inactive, nil, 0) }
+        if isSuspended { return (.inactive, nil, 0, nil) }
+        if isPaused { return (.paused, nil, 0, continuousWorkStartedAt) }
+        if isDeferringBreak { return (.deferred, nil, 0, continuousWorkStartedAt) }
+        guard breakTimer != nil, let pendingBreakDate else { return (.inactive, nil, 0, nil) }
 
         let inWorkWindow = workSchedules.contains { isWithinWorkWindow($0, at: now) }
-        return (inWorkWindow ? .work : .inactive, pendingBreakDate > now ? pendingBreakDate : nil, 0)
+        guard inWorkWindow else {
+            continuousWorkStartedAt = nil
+            return (.inactive, pendingBreakDate > now ? pendingBreakDate : nil, 0, nil)
+        }
+        if continuousWorkStartedAt == nil { continuousWorkStartedAt = now }
+        return (.work, pendingBreakDate > now ? pendingBreakDate : nil, 0, continuousWorkStartedAt)
     }
 
     public func stop(now: Date = Date()) {
@@ -399,6 +421,7 @@ public final class BreakCoordinator {
         if locker.isShowing { locker.dismissOverlay() }
         currentBreak = nil
         currentSource = nil
+        continuousWorkStartedAt = nil
         escalationTiers.removeAll()
         restTailTimer?.cancel()
         restTailTimer = nil
@@ -1419,6 +1442,7 @@ public final class BreakCoordinator {
             let schedule = flexibleSchedule
             guard !isCapReached(schedule) else {
                 flexibleWorkStarted = false
+                continuousWorkStartedAt = nil
                 eventContinuation.yield(.scheduleIdle)
                 return
             }
@@ -1458,6 +1482,7 @@ public final class BreakCoordinator {
         }
 
         guard let target = earliest else {
+            continuousWorkStartedAt = nil
             eventContinuation.yield(.scheduleIdle)
             return
         }
@@ -1469,6 +1494,10 @@ public final class BreakCoordinator {
     }
 
     private func armBreak(for schedule: Schedule, date: Date, now: Date, workStartedAt: Date, isAnchored: Bool) {
+        if continuousWorkStartedAt == nil,
+           workSchedules.contains(where: { isWithinWorkWindow($0, at: now) }) {
+            continuousWorkStartedAt = now
+        }
         // An anchored slot can already have gone by; a break must never open right on top of the
         // skip that scheduled it. The unanchored path keeps its exact slot, short ones included.
         var fireDate = isAnchored ? max(date, now.addingTimeInterval(Self.minimumLeadTime)) : date
@@ -1812,6 +1841,7 @@ public final class BreakCoordinator {
 
     /// The one place a completed break is counted: Done, idle credit and time away all end here.
     private func countCompletedBreak(now: Date = Date(), pomodoroDuration: TimeInterval? = nil) {
+        continuousWorkStartedAt = nil
         updateStatistics(now: now) {
             $0.breaksCompleted += 1
             $0.currentStreak += 1
@@ -1822,6 +1852,7 @@ public final class BreakCoordinator {
     }
 
     private func recordScheduleCompletion(_ schedule: Schedule) {
+        continuousWorkStartedAt = nil
         escalationTiers[schedule.id] = 0
         if var tracker = repetitionTrackers[schedule.id] {
             tracker.recordBreak()
@@ -2243,6 +2274,7 @@ extension BreakCoordinator {
     }
 
     private func suspendForPomodoro(at date: Date) {
+        continuousWorkStartedAt = nil
         finishInputCoverage(at: date)
         interruptRestObservation(at: date)
         if waitingForRestReturn != nil {

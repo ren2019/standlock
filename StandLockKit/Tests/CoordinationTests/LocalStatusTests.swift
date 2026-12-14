@@ -6,8 +6,8 @@ import StandLockCore
 @MainActor
 @Suite("Local status file")
 struct LocalStatusTests {
-    @Test
-    func continuousWorkAnchorSurvivesAnActiveSkipInPublishedSnapshot() async throws {
+    @Test(arguments: [0.0, 240.0])
+    func continuousWorkAnchorSurvivesAnActiveSkipInPublishedSnapshot(partialRestSeconds: TimeInterval) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let file = directory.appendingPathComponent("status.json")
@@ -21,7 +21,8 @@ struct LocalStatusTests {
             let plan = coordinator.localStatus(now: now)
             return LocalStatusSnapshot(
                 updatedAt: now, planState: plan.planState, nextBreakAt: plan.nextBreakAt,
-                postponeCount: plan.postponeCount, inputIdleSeconds: nil
+                postponeCount: plan.postponeCount, inputIdleSeconds: nil,
+                continuousWorkStartedAt: plan.continuousWorkStartedAt
             )
         }
         defer {
@@ -29,16 +30,140 @@ struct LocalStatusTests {
             coordinator.stop()
         }
 
-        coordinator.start(with: [makeSchedule()], preferences: AppPreferences(idleDetectionEnabled: false), now: start)
+        coordinator.start(with: [makeSchedule(breakDuration: 300)],
+                          preferences: AppPreferences(idleDetectionEnabled: false), now: start)
         publisher.start()
         try #require(await waitUntil { locker.isShowing })
+        let shownAt = try #require(locker.lastShownAt)
         scheduler.nextBreakTimeToReturn = Date().addingTimeInterval(600)
-        coordinator.skipActiveBreak()
+        coordinator.skipActiveBreak(now: shownAt + partialRestSeconds)
         publisher.refreshForPlanChange()
 
         let exported = try readStatus(file)
         #expect(exported["planState"] as? String == "work")
         #expect(exported["continuousWorkStartedAt"] as? String == ISO8601DateFormatter().string(from: start))
+        #expect(coordinator.currentStatistics.breaksSkipped == 1)
+        #expect(coordinator.currentStatistics.breaksCompleted == 0)
+    }
+
+    private enum UncompletedExit: CaseIterable {
+        case menu, postponed, escape
+    }
+
+    @Test(arguments: UncompletedExit.allCases)
+    private func uncompletedExitsKeepTheContinuousWorkAnchor(exit: UncompletedExit) async throws {
+        let start = Date()
+        let scheduler = MockScheduler()
+        scheduler.nextBreakTimeToReturn = Date().addingTimeInterval(0.1)
+        let locker = MockLocker()
+        let coordinator = BreakCoordinator(scheduler: scheduler, detector: MockDetector(), locker: locker)
+        defer { coordinator.stop() }
+        coordinator.start(with: [makeSchedule(breakDuration: 300)],
+                          preferences: AppPreferences(idleDetectionEnabled: false), now: start)
+        scheduler.nextBreakAfter = { $0 + 2400 }
+
+        switch exit {
+        case .menu:
+            coordinator.skipNextBreak(now: start + 60)
+            coordinator.skipNextBreak(now: start + 120)
+        case .postponed:
+            try #require(await waitUntil { locker.isShowing })
+            coordinator.postponeActiveBreak(now: try #require(locker.lastShownAt))
+            coordinator.skipNextBreak(now: start + 60)
+        case .escape:
+            try #require(await waitUntil { locker.isShowing })
+            coordinator.escapeActiveBreak(now: try #require(locker.lastShownAt) + 240)
+        }
+
+        let status = coordinator.localStatus(now: start + 180)
+        #expect(status.planState == .work)
+        #expect(status.continuousWorkStartedAt == start)
+        #expect(coordinator.currentStatistics.breaksSkipped == (exit == .menu ? 2 : exit == .postponed ? 1 : 0))
+        #expect(coordinator.currentStatistics.breaksEscaped == (exit == .escape ? 1 : 0))
+    }
+
+    @Test
+    func completedRestStartsANewContinuousWorkAnchor() async throws {
+        let start = Date()
+        let scheduler = MockScheduler()
+        scheduler.nextBreakTimeToReturn = Date().addingTimeInterval(0.1)
+        let locker = MockLocker()
+        let coordinator = BreakCoordinator(scheduler: scheduler, detector: MockDetector(), locker: locker)
+        defer { coordinator.stop() }
+        coordinator.start(with: [makeSchedule(breakInterval: 2400, breakDuration: 300)],
+                          preferences: AppPreferences(idleDetectionEnabled: false), now: start)
+        try #require(await waitUntil { locker.isShowing })
+        let completedAt = try #require(locker.lastShownAt) + 300
+        scheduler.nextBreakAfter = { $0 + 2400 }
+
+        coordinator.completeActiveBreak(now: completedAt)
+
+        let status = coordinator.localStatus(now: completedAt)
+        #expect(status.planState == .work)
+        #expect(status.continuousWorkStartedAt == completedAt)
+        #expect(coordinator.currentStatistics.breaksCompleted == 1)
+        #expect(coordinator.currentStatistics.breaksSkipped == 0)
+    }
+
+    @Test
+    func continuousWorkAnchorSurvivesCoordinatorRebuildAndDayRollover() throws {
+        let start = Calendar.current.startOfDay(for: Date()) + 12 * 3600
+        let schedule = makeSchedule(breakInterval: 2400, breakDuration: 300)
+        let scheduler = MockScheduler()
+        scheduler.nextBreakAfter = { $0 + 2400 }
+        let original = BreakCoordinator(scheduler: scheduler, detector: MockDetector(), locker: MockLocker())
+        original.start(with: [schedule], preferences: AppPreferences(idleDetectionEnabled: false),
+                       statistics: BreakStatistics(date: start), now: start)
+        original.skipNextBreak(now: start + 600)
+        let statistics = original.currentStatistics
+        let state = try JSONDecoder().decode(EnforcementState.self,
+            from: JSONEncoder().encode(original.captureEnforcementState()))
+        original.stop(now: start + 601)
+
+        let reopened = BreakCoordinator(scheduler: scheduler, detector: MockDetector(), locker: MockLocker())
+        defer { reopened.stop() }
+        reopened.start(with: [schedule], preferences: AppPreferences(idleDetectionEnabled: false),
+                       statistics: statistics, restoring: state, now: start + 3600)
+        #expect(reopened.localStatus(now: start + 3600).continuousWorkStartedAt == start)
+
+        reopened.refreshDailyRollover(now: start + 86_400)
+        #expect(reopened.localStatus(now: start + 86_400).continuousWorkStartedAt == start)
+    }
+
+    @Test
+    func stateSavedBeforeTheAnchorRecoversItFromThePendingWorkRound() throws {
+        let start = Date()
+        let schedule = makeSchedule(breakInterval: 2400, breakDuration: 300)
+        let saved = EnforcementState(pendingBreakDates: [schedule.id: start + 2400])
+        var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(saved)) as? [String: Any])
+        json.removeValue(forKey: "continuousWorkStartedAt")
+        let state = try JSONDecoder().decode(EnforcementState.self,
+            from: JSONSerialization.data(withJSONObject: json))
+        let scheduler = MockScheduler()
+        let coordinator = BreakCoordinator(scheduler: scheduler, detector: MockDetector(), locker: MockLocker())
+        defer { coordinator.stop() }
+
+        coordinator.start(with: [schedule], preferences: AppPreferences(idleDetectionEnabled: false),
+                          statistics: BreakStatistics(date: start), restoring: state, now: start + 600)
+
+        #expect(coordinator.localStatus(now: start + 600).continuousWorkStartedAt == start)
+    }
+
+    @Test
+    func inactiveStatesDoNotPublishTheStoredAnchor() {
+        let start = Date()
+        let scheduler = MockScheduler()
+        scheduler.nextBreakTimeToReturn = start + 2400
+        let coordinator = BreakCoordinator(scheduler: scheduler, detector: MockDetector(), locker: MockLocker())
+        coordinator.start(with: [makeSchedule(breakInterval: 2400)], preferences: AppPreferences(), now: start)
+        #expect(coordinator.localStatus(now: start).continuousWorkStartedAt == start)
+
+        coordinator.startPomodoro(.standard, level: .gentle, now: start + 60)
+        #expect(coordinator.localStatus(now: start + 60).planState == .inactive)
+        #expect(coordinator.localStatus(now: start + 60).continuousWorkStartedAt == nil)
+
+        coordinator.stop(now: start + 120)
+        #expect(coordinator.localStatus(now: start + 120).continuousWorkStartedAt == nil)
     }
 
     @Test
@@ -58,7 +183,8 @@ struct LocalStatusTests {
             let plan = coordinator.localStatus(now: now)
             return LocalStatusSnapshot(
                 updatedAt: now, planState: plan.planState, nextBreakAt: plan.nextBreakAt,
-                postponeCount: plan.postponeCount, inputIdleSeconds: nil
+                postponeCount: plan.postponeCount, inputIdleSeconds: nil,
+                continuousWorkStartedAt: plan.continuousWorkStartedAt
             )
         }
         let listener = Task {
