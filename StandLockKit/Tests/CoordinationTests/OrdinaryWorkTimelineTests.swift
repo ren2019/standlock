@@ -84,14 +84,17 @@ struct OrdinaryWorkTimelineTests {
         ]
         coordinator.start(with: schedules, preferences: AppPreferences(), now: start)
         #expect(coordinator.localStatus(now: start).nextBreakAt == afternoon + 2400)
+        #expect(coordinator.localStatus(now: start).continuousWorkStartedAt == start)
         coordinator.refreshWorkHistory(at: noon + 300)
         if !joinAtNoon {
+            #expect(coordinator.localStatus(now: noon + 300).continuousWorkStartedAt == nil)
             let closed = try #require(log.history.timelineWorkIntervals.first)
             #expect(!closed.isOpen)
             #expect(closed.start == start)
             #expect(closed.knownThrough == noon)
         }
 
+        #expect(coordinator.localStatus(now: afternoon).continuousWorkStartedAt == start)
         coordinator.refreshWorkHistory(at: afternoon + 600)
         let work = coordinator.statisticsHistory(log.history, at: afternoon + 600).timelineWorkIntervals
             .sorted { $0.start < $1.start }
@@ -100,6 +103,7 @@ struct OrdinaryWorkTimelineTests {
         #expect(work.last?.start == (joinAtNoon ? start : afternoon))
         #expect(work.last?.knownThrough == afternoon + 600)
         #expect(coordinator.localStatus(now: afternoon + 600).nextBreakAt == afternoon + 2400)
+        #expect(coordinator.localStatus(now: afternoon + 600).continuousWorkStartedAt == start)
     }
 
     @Test

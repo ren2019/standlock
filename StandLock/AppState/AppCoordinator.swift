@@ -72,11 +72,12 @@ final class AppCoordinator: ObservableObject {
         return LocalStatusPublisher(directory: directory, notificationName: .init(bundleID + ".localStatusDidChange")) {
             [weak self] in
             let now = Date()
-            let plan = self?.coordinator?.localStatus(now: now) ?? (.inactive, nil, 0)
+            let plan = self?.coordinator?.localStatus(now: now) ?? (.inactive, nil, 0, nil)
             return LocalStatusSnapshot(
                 updatedAt: now, planState: plan.planState, nextBreakAt: plan.nextBreakAt,
                 postponeCount: plan.postponeCount,
-                inputIdleSeconds: IdleDetector().idleDuration()
+                inputIdleSeconds: IdleDetector().idleDuration(),
+                continuousWorkStartedAt: plan.continuousWorkStartedAt
             )
         }
     }()

@@ -25,6 +25,7 @@ struct OrdinaryRestTests {
         if duration >= 300 { try #require(await waitUntil { coordinator.currentStatistics.breaksCompleted == 1 }) }
 
         let next = try #require(coordinator.localStatus(now: returnedAt).nextBreakAt)
+        #expect(coordinator.localStatus(now: returnedAt).continuousWorkStartedAt == (duration >= 300 ? returnedAt : start))
         if duration >= 300 {
             #expect(coordinator.pendingBreakTarget != target)
             #expect(coordinator.currentStatistics.breaksCompleted == 1)
@@ -73,6 +74,7 @@ struct OrdinaryRestTests {
         #expect(nextTarget != target)
         #expect(coordinator.pendingBreakTarget == nextTarget)
         #expect(coordinator.localStatus(now: clickAt).nextBreakAt == clickAt + 2400)
+        #expect(coordinator.localStatus(now: clickAt).continuousWorkStartedAt == start)
         #expect(coordinator.currentStatistics.breaksCompleted == 0)
         #expect(coordinator.currentStatistics.breaksSkipped == 1)
         #expect(log.records.count == 1)

@@ -72,3 +72,5 @@ docs/
 !/docs/
 /docs/*
 !/docs/agents/
+!/docs/integrations/
+!/docs/specs/
