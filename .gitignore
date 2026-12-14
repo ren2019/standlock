@@ -47,7 +47,8 @@ IDEWorkspaceChecks.plist
 
 # Archives
 *.xcarchive
-/work/uat/
+/work/
+/.audit/
 
 # Environment / secrets
 .env
@@ -68,3 +69,6 @@ progress.md
 .claude/work
 .claude/worktrees
 docs/
+!/docs/
+/docs/*
+!/docs/agents/
