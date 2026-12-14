@@ -7,6 +7,41 @@ import StandLockCore
 @Suite("Local status file")
 struct LocalStatusTests {
     @Test
+    func continuousWorkAnchorSurvivesAnActiveSkipInPublishedSnapshot() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("status.json")
+        let start = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+        let scheduler = MockScheduler()
+        scheduler.nextBreakTimeToReturn = Date().addingTimeInterval(0.1)
+        let locker = MockLocker()
+        let coordinator = BreakCoordinator(scheduler: scheduler, detector: MockDetector(), locker: locker)
+        let publisher = LocalStatusPublisher(directory: directory, notificationName: .init(UUID().uuidString)) {
+            let now = Date()
+            let plan = coordinator.localStatus(now: now)
+            return LocalStatusSnapshot(
+                updatedAt: now, planState: plan.planState, nextBreakAt: plan.nextBreakAt,
+                postponeCount: plan.postponeCount, inputIdleSeconds: nil
+            )
+        }
+        defer {
+            publisher.stop()
+            coordinator.stop()
+        }
+
+        coordinator.start(with: [makeSchedule()], preferences: AppPreferences(idleDetectionEnabled: false), now: start)
+        publisher.start()
+        try #require(await waitUntil { locker.isShowing })
+        scheduler.nextBreakTimeToReturn = Date().addingTimeInterval(600)
+        coordinator.skipActiveBreak()
+        publisher.refreshForPlanChange()
+
+        let exported = try readStatus(file)
+        #expect(exported["planState"] as? String == "work")
+        #expect(exported["continuousWorkStartedAt"] as? String == ISO8601DateFormatter().string(from: start))
+    }
+
+    @Test
     func staysPostponedWhileReturnTimeAppearsAndDisappears() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
