@@ -1,49 +1,53 @@
-# StandLock local status schema
+# StandLock Fork 本地只读状态接口
 
-StandLock publishes its ordinary schedule to `LocalStatus/status.json` inside the app's Application Support directory. Enable **Settings › General › Share Local Status** to publish the file. Sharing is off by default. Quitting StandLock or disabling sharing removes the file.
+## 用途
 
-StandLock replaces the file atomically about every five seconds. It also posts `<bundle identifier>.localStatusDidChange` when the plan state, next reminder, postpone count, or continuous work anchor changes. The notification carries no data. Readers must reopen the file.
+让本机桥接程序驱动键盘灯或小屏幕。桥接程序可以同时显示 StandLock 的计划进度和电脑输入活动。上游愿意评审这项功能，要求默认关闭、独立版本化和只发布基础状态。[上游 #132 的回复](https://github.com/yagizdo/standlock/issues/132#issuecomment-7005430561)
 
-## Schema version 2
+## Schema v2
 
-```json
-{
-  "schemaVersion": 2,
-  "updatedAt": "2026-12-14T01:45:00Z",
-  "planState": "work",
-  "nextBreakAt": "2026-12-14T02:30:00Z",
-  "postponeCount": 0,
-  "inputIdleSeconds": 0.936,
-  "continuousWorkStartedAt": "2026-12-14T00:45:00Z"
-}
-```
+| 字段 | 契约 |
+|---|---|
+| `planState` | `work` 表示普通计划的工作阶段，`break` 表示休息画面正在显示，`postponed` 表示用户推迟后仍待重现，`deferred` 表示自动延后，`paused` 表示手动暂停，`inactive` 表示当前无活动普通计划。计划状态来自 StandLock 的运行时。 |
+| `nextBreakAt` | 已确定的下一次未来休息提醒时间，使用 ISO 8601 UTC 时间戳。提醒时间未知时为 `null`。手动推迟进入等待时可为 `null`，等待结束时间确定后可以更新。即使有了倒计时，计划仍是 `postponed`，直到休息画面重现或本轮被明确结算。排程暂停或系统挂起期间，已经推迟的休息仍待结算，此时重现时间为空。 |
+| `postponeCount` | 当前普通休息成功手动推迟的累计次数，非负整数。推迟等待和同一次休息重现时保留，休息结束或取消后归零。自动延后不会增加此值。早期 v1 快照可能省略该字段。 |
+| `inputIdleSeconds` | 采样时距最近一次 macOS 输入的秒数，取不到时为 `null`。复用现有空闲检测，设备端可自行选择显示门槛。 |
+| `continuousWorkStartedAt` | 当前连续工作段的起点，使用 ISO 8601 UTC 时间戳。没有可报告的活动连续工作段时为 `null`。普通计划为 `inactive` 或 Pomodoro 会话期间为 `null`。 |
 
-| Field | Meaning |
-| --- | --- |
-| `schemaVersion` | The snapshot format version. This document defines version `2`. |
-| `updatedAt` | UTC ISO 8601 write time. Treat the snapshot as stale after 15 seconds. |
-| `planState` | `work`, `break`, `postponed`, `deferred`, `paused`, or `inactive`. A Pomodoro session or flexible work waiting to start makes the ordinary schedule inactive. |
-| `nextBreakAt` | UTC ISO 8601 time of the next reminder, or `null` when unknown. A postponed return time can change while `planState` stays `postponed`. |
-| `postponeCount` | Manual postpones of the current scheduled break. Automatic deferrals leave the count at `0`. |
-| `inputIdleSeconds` | Seconds since recent Mac input when StandLock wrote the snapshot, or `null` when unavailable. |
-| `continuousWorkStartedAt` | UTC ISO 8601 start of the current continuous work episode, or `null` when no episode is active. |
+使用 `schemaVersion: 2` 标注数据格式，使用 ISO 8601 UTC 格式的 `updatedAt` 标注快照生成时间。各业务字段能独立变化。例如，计划休息已结束时，空闲秒数仍可继续增长。固定计划窗口外或不定时工作等待开工时，`planState` 可以是 `inactive`。输入空闲的读数不改变休息结算规则。
 
-Version 1 snapshots can omit `postponeCount`. Version 2 readers can support version 1 explicitly. A reader that supports only version 1 must not interpret a version 2 snapshot as version 1.
+### 连续工作段
 
-## Continuous work episodes
+工作循环是当前计时和排程单位，连续工作段是一系列没有被成功完成休息中断的普通工作循环。开始新的工作循环不代表开始新的连续工作段。
 
-A continuous work episode contains ordinary work rounds that no completed rest has interrupted. A new work round does not necessarily start a new episode.
+- 没有活动连续工作段时，普通工作开始后设置起点。
+- 心跳、自动延后、推迟、活动休息跳过、立即跳过、休息不足时跳过、菜单跳过和逃脱都保留原起点。连续多次跳过也保留最初的起点。
+- 协调器重建、应用重启或跨日时，保留仍可恢复的连续工作段起点，不因内存状态消失而伪造新起点。
+- StandLock 将休息结算为完成时，结束旧连续工作段。下一次普通工作开始时发布新起点。跳过不改变既有休息证据、完成次数、跳过次数、下一轮排程或 `resetIntervalOnSkip`。
+- 普通计划转为 `inactive` 时发布 `null`，不暴露停止前、工作窗口外或 Pomodoro 会话前的旧起点。
 
-The anchor has these rules:
+## 本机发布
 
-- Set the anchor when ordinary work starts after no episode is active.
-- Keep the same value across heartbeats, deferrals, postpones, active skips, immediate or insufficient-rest skips, menu skips, and escapes.
-- Keep the same value across consecutive skips, coordinator rebuilds, app relaunches, and day rollovers while the episode remains recoverable.
-- Clear the episode when StandLock settles a rest as completed. Start a new anchor when ordinary work next starts.
-- Publish `null` while the ordinary plan is inactive. A Pomodoro session does not publish an ordinary work anchor.
+用户主动开启后，StandLock 原子替换 JSON 快照。计划状态、提醒时间、推迟次数或连续工作段起点变化时，应用发送无载荷的 macOS 分布式通知。客户端启动和收到通知时直接读取文件。
 
-Scheduling fields retain their existing meanings. In particular, a skip can change `nextBreakAt` and start another work round without changing `continuousWorkStartedAt`. Recorded rest, completion counts, skip counts, enforcement, and `resetIntervalOnSkip` do not affect the anchor beyond completed-rest settlement.
+开启期间正常运行时约每 5 秒刷新输入活动和时间戳。客户端将超过 15 秒的快照视为过期，按当前时间从 `nextBreakAt` 换算剩余秒数。系统睡眠、阻塞应用主循环的对话框或应用故障都可能造成快照过期。
 
-## Coordinated reader update
+Fork 的 Release 构建使用 `~/Library/Application Support/com.yagizdokumaci.standlock/LocalStatus/status.json` 和 `com.yagizdokumaci.standlock.localStatusDidChange`。Debug 按自己的 bundle 标识使用独立路径和通知。用于此 Mac 的开关默认关闭，退出或关闭后删除快照。Pomodoro 会话期间，普通计划显示为 `inactive`，其下一次提醒时间为空，推迟次数为零，连续工作段起点为 `null`。
 
-Version 1 readers that reject unknown schema versions will discard version 2 snapshots. Ship and accept the version 2 reader with this StandLock change. The reader must clear stale integration state when it finds an unsupported schema or an expired snapshot.
+只支持 v1 且拒绝未知版本的读取器会丢弃 v2 快照。StandLock 与 v2 读取器必须同步发布和验收。读取器遇到不支持的版本或过期快照时，必须清除由 StandLock 驱动的提示。
+
+## 验收
+
+- 初始设置为关闭。用户关闭或正常退出时移除文件，突发退出后由客户端按 15 秒过期规则识别。
+- 使用真实写入的 JSON 验收版本、字段白名单、未知值、推迟转换和启停，再检查 macOS 设置入口。
+- 普通工作阶段能读取实际提醒时间。开始休息时应用发布 `break`，完成后按原有排程更新。
+- 手动推迟两次，应用依次发布 `postponed` 和 `break`，对应次数为 1 和 2。重现时间可以出现、变化或清空。重复推迟只结算一次休息，新一轮从 0 开始。
+- 用户在工作时长时间不输入，或休息结束后仍未恢复输入时，`inputIdleSeconds` 和计划状态各自反映对应信号。
+- 活动休息跳过、立即跳过、休息不足、菜单跳过、推迟后跳过和逃脱后，`continuousWorkStartedAt` 保持原值。连续跳过、协调器重建、应用重启和跨日也不会重置仍可恢复的起点。
+- 完成休息后，下一次普通工作发布新起点。`inactive`、固定工作窗口外和 Pomodoro 会话期间，该字段为 `null`。只改变起点时也会即时发布并通知读取器。
+- 快照字段按白名单导出。客户端只能读取状态，快照内容限于版本、时间和表中的五个业务字段。
+
+## 现场证据
+
+- [MBR 第一轮采集](../experiments/standlock-mbr-timeline/results/2026-11-19/review.md) 观察到计划工作窗口内超过五分钟无输入，也观察到全屏休息结束后约两分半才再次检测到输入。
+- [MBR 推迟补测](../experiments/standlock-mbr-timeline/results/2026-11-19-snooze/review.md) 观察到全屏收起、约 70 秒后重现、重现后跳过。推迟期间的所有空闲读数都低于 7 秒。

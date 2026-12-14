@@ -128,7 +128,7 @@ In Release builds of this fork, read `~/Library/Application Support/com.yagizdok
 | `nextBreakAt` | UTC ISO 8601 time of the next reminder, or `null` when unknown. During a postpone, the return time can change while the state stays `postponed`. |
 | `postponeCount` | Manual postpones of the current scheduled break. The number carries across reminders of the same break and resets to 0 when it ends. Automatic deferrals leave the count at 0. |
 | `inputIdleSeconds` | Seconds since recent Mac input at the time of the snapshot, or `null` when unavailable. This value describes device activity. |
-| `continuousWorkStartedAt` | UTC ISO 8601 start of the current continuous work episode, or `null` when inactive. Skips preserve this value. Only completed rest ends the episode, and the next ordinary work round receives a new value. |
+| `continuousWorkStartedAt` | UTC ISO 8601 start of the current continuous work episode, or `null` when inactive. Skips preserve this value. Completed rest clears the old episode, and the next ordinary work round receives a new value. |
 
 The file refreshes about every five seconds while sharing is enabled. Turning off the switch or quitting removes it. Older v1 snapshots may omit `postponeCount`. Readers must support v2 explicitly. Release the v2 StandLock and reader updates together if an older reader rejects unknown schema versions. Debug builds use the separate `com.yagizdokumaci.standlock.debug` identifier in the path and notification name.
 
