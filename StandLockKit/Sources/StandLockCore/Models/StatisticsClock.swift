@@ -15,7 +15,9 @@ struct StatisticsClock {
     init(day: DateInterval, calendar: Calendar) {
         let zone = calendar.timeZone
         let wall = calendar.dateComponents([.hour, .minute, .second], from: day.start)
-        let startSecond = TimeInterval((wall.hour ?? 0) * 3600 + (wall.minute ?? 0) * 60 + (wall.second ?? 0))
+        let startSecond = TimeInterval(wall.hour ?? 0) * 3600
+            + TimeInterval(wall.minute ?? 0) * 60
+            + TimeInterval(wall.second ?? 0)
         let initialOffset = zone.secondsFromGMT(for: day.start)
         let transition = zone.nextDaylightSavingTimeTransition(after: day.start.addingTimeInterval(-1))
         var boundaries = [day.start, day.end]
