@@ -31,7 +31,7 @@ concurrency:
 
 jobs:
   test:
-    runs-on: macos-26
+    runs-on: macos-15
 
     steps:
       - name: Checkout
@@ -48,7 +48,7 @@ jobs:
   # swift test never compiles the app target.
   build:
     if: github.event_name != 'workflow_dispatch' || !inputs.signed
-    runs-on: macos-26
+    runs-on: macos-15
 
     steps:
       - name: Checkout
@@ -98,7 +98,7 @@ jobs:
   install:
     if: github.event_name == 'workflow_dispatch' && inputs.signed
     needs: test
-    runs-on: macos-26
+    runs-on: macos-15
     env:
       SCHEME: StandLock
       TEAM_ID: F475N5N7V6
