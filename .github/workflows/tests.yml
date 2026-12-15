@@ -50,6 +50,7 @@ jobs:
 
   # swift test never compiles the app target.
   build:
+    needs: test
     if: github.event_name != 'workflow_dispatch' || !inputs.signed
     runs-on: macos-15
 
