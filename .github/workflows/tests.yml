@@ -32,6 +32,7 @@ concurrency:
 jobs:
   test:
     runs-on: macos-26
+    timeout-minutes: 60
 
     steps:
       - name: Checkout
@@ -50,6 +51,7 @@ jobs:
     needs: test
     if: github.event_name != 'workflow_dispatch' || !inputs.signed
     runs-on: macos-26
+    timeout-minutes: 60
 
     steps:
       - name: Checkout
@@ -100,6 +102,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.signed
     needs: test
     runs-on: macos-26
+    timeout-minutes: 60
     env:
       SCHEME: StandLock
       TEAM_ID: F475N5N7V6
