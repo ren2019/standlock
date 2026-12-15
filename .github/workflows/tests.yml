@@ -31,12 +31,9 @@ concurrency:
 
 jobs:
   test:
-    runs-on: macos-15
+    runs-on: macos-26
 
     steps:
-      - name: Select Xcode
-        run: sudo xcode-select --switch /Applications/Xcode_26.3.app
-
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,12 +49,9 @@ jobs:
   build:
     needs: test
     if: github.event_name != 'workflow_dispatch' || !inputs.signed
-    runs-on: macos-15
+    runs-on: macos-26
 
     steps:
-      - name: Select Xcode
-        run: sudo xcode-select --switch /Applications/Xcode_26.3.app
-
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -105,7 +99,7 @@ jobs:
   install:
     if: github.event_name == 'workflow_dispatch' && inputs.signed
     needs: test
-    runs-on: macos-15
+    runs-on: macos-26
     env:
       SCHEME: StandLock
       TEAM_ID: F475N5N7V6
@@ -113,9 +107,6 @@ jobs:
       BUILD_NUMBER: ${{ inputs.build_number }}
 
     steps:
-      - name: Select Xcode
-        run: sudo xcode-select --switch /Applications/Xcode_26.3.app
-
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
